@@ -62,7 +62,6 @@ class ImageComposer
             $destY = (int) ($tileY * $tileSize - $offsetY);
 
             imagecopy($canvas, $tileImage, $destX, $destY, 0, 0, $tileSize, $tileSize);
-            imagedestroy($tileImage);
         }
 
         return $canvas;
@@ -261,24 +260,10 @@ class ImageComposer
 
     private function findFontPath(): ?string
     {
-        // Use configured font path if available
+        // Nur die mitgelieferte Schrift: Systempfade liegen in Produktion
+        // ausserhalb von open_basedir, und schon is_file() darauf wirft dort.
         if ($this->fontPath !== null && is_file($this->fontPath)) {
             return $this->fontPath;
-        }
-
-        // Try common font locations
-        $candidates = [
-            '/System/Library/Fonts/Supplemental/Arial.ttf',        // macOS
-            '/System/Library/Fonts/Helvetica.ttc',                  // macOS
-            '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',     // Linux
-            '/usr/share/fonts/TTF/DejaVuSans.ttf',                 // Arch Linux
-            'C:/Windows/Fonts/arial.ttf',                           // Windows
-        ];
-
-        foreach ($candidates as $path) {
-            if (is_file($path)) {
-                return $path;
-            }
         }
 
         return null;
