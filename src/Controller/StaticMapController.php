@@ -21,6 +21,7 @@ class StaticMapController extends AbstractController
     private const int MIN_SIZE = 100;
     private const int MAX_ELEMENTS = 100;
     private const string MAPS_DIR = 'maps';
+    private const int RENDERER_VERSION = 2;
     private const array FORMATS = ['png' => 'image/png', 'webp' => 'image/webp'];
     private const int WEBP_QUALITY = 80;
     private const string FILENAME_PATTERN = '/^[a-f0-9]{32}\.(png|webp)$/';
@@ -244,7 +245,10 @@ class StaticMapController extends AbstractController
             // Generate MD5 hash from request parameters
             // Das Format geht nur in den Dateinamen ein, nicht in den Hash:
             // So bleiben die Namen bestehender PNG-Bilder unveraendert.
+            // 'renderer' erhoehen, wenn sich das Aussehen aendert: Dann
+            // entstehen neue Dateien statt der alten aus dem Cache.
             $hash = md5(json_encode([
+                'renderer' => self::RENDERER_VERSION,
                 'width' => $width,
                 'height' => $height,
                 'elements' => $elementsData,
