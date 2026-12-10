@@ -93,11 +93,11 @@ class ImageComposer
         $rgb = $this->parseHexColor($color);
         $lineColor = imagecolorallocate($canvas, $rgb['r'], $rgb['g'], $rgb['b']);
 
-        // Set line thickness
+        // Das in PHP gebuendelte GD ignoriert die Linienbreite, sobald
+        // Antialiasing an ist (Produktion: 1-px-Linien statt 4 px). Breite
+        // Linien deshalb ohne Antialiasing, mit runden Gelenken an jedem Punkt.
         imagesetthickness($canvas, $strokeWidth);
-
-        // Enable anti-aliasing
-        imageantialias($canvas, true);
+        imageantialias($canvas, $strokeWidth <= 1);
 
         // Draw the polyline
         $prevPixel = null;
@@ -108,6 +108,10 @@ class ImageComposer
 
             if ($prevPixel !== null) {
                 imageline($canvas, $prevPixel['x'], $prevPixel['y'], $x, $y, $lineColor);
+            }
+
+            if ($strokeWidth > 2) {
+                imagefilledellipse($canvas, $x, $y, $strokeWidth, $strokeWidth, $lineColor);
             }
 
             $prevPixel = ['x' => $x, 'y' => $y];
