@@ -76,7 +76,7 @@ class ImageComposer
         \GdImage $canvas,
         array $coordinates,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
         string $color,
         int $strokeWidth,
     ): void {
@@ -124,7 +124,7 @@ class ImageComposer
         \GdImage $canvas,
         array $elements,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
     ): void {
         // Separate elements by type for proper z-ordering
         $polylines = [];
@@ -156,7 +156,7 @@ class ImageComposer
         \GdImage $canvas,
         MarkerElement $marker,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
     ): void {
         if ($this->markerRenderer === null) {
             return;
