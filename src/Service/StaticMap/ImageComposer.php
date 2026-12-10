@@ -16,6 +16,7 @@ class ImageComposer
     private const string ATTRIBUTION = '© OpenStreetMap contributors';
     private const int ATTRIBUTION_PADDING = 6;
     private const float FONT_SIZE = 10.0;
+    private const int SUPERSAMPLING = 4;
 
     public function __construct(
         private readonly TileCalculator $tileCalculator,
@@ -89,33 +90,42 @@ class ImageComposer
         $offsetX = $centerPixel['x'] - $width / 2;
         $offsetY = $centerPixel['y'] - $height / 2;
 
-        // Parse color
+        // Kantenglaettung per Supersampling: Die Linie entsteht in
+        // SUPERSAMPLING-facher Groesse auf einer durchsichtigen Ebene und wird
+        // dann verkleinert auf die Karte gelegt. GDs eigenes Antialiasing
+        // taugt dafuer nicht: Das in PHP gebuendelte GD (Produktion)
+        // ignoriert damit die Linienbreite und zeichnet nur 1 px.
+        $factor = self::SUPERSAMPLING;
+        $overlay = imagecreatetruecolor($width * $factor, $height * $factor);
+        imagealphablending($overlay, false);
+        imagesavealpha($overlay, true);
+        imagefill($overlay, 0, 0, imagecolorallocatealpha($overlay, 0, 0, 0, 127));
+
         $rgb = $this->parseHexColor($color);
-        $lineColor = imagecolorallocate($canvas, $rgb['r'], $rgb['g'], $rgb['b']);
+        $lineColor = imagecolorallocate($overlay, $rgb['r'], $rgb['g'], $rgb['b']);
+        $lineWidth = max(1, $strokeWidth * $factor);
+        imagesetthickness($overlay, $lineWidth);
 
-        // Das in PHP gebuendelte GD ignoriert die Linienbreite, sobald
-        // Antialiasing an ist (Produktion: 1-px-Linien statt 4 px). Breite
-        // Linien deshalb ohne Antialiasing, mit runden Gelenken an jedem Punkt.
-        imagesetthickness($canvas, $strokeWidth);
-        imageantialias($canvas, $strokeWidth <= 1);
-
-        // Draw the polyline
         $prevPixel = null;
         foreach ($coordinates as $coord) {
             $pixel = $this->tileCalculator->latLonToPixel($coord[0], $coord[1], $zoom);
-            $x = (int) ($pixel['x'] - $offsetX);
-            $y = (int) ($pixel['y'] - $offsetY);
+            $x = (int) round(($pixel['x'] - $offsetX) * $factor);
+            $y = (int) round(($pixel['y'] - $offsetY) * $factor);
 
             if ($prevPixel !== null) {
-                imageline($canvas, $prevPixel['x'], $prevPixel['y'], $x, $y, $lineColor);
+                imageline($overlay, $prevPixel['x'], $prevPixel['y'], $x, $y, $lineColor);
             }
 
-            if ($strokeWidth > 2) {
-                imagefilledellipse($canvas, $x, $y, $strokeWidth, $strokeWidth, $lineColor);
+            // Runde Gelenke und Enden
+            if ($lineWidth > 2) {
+                imagefilledellipse($overlay, $x, $y, $lineWidth, $lineWidth, $lineColor);
             }
 
             $prevPixel = ['x' => $x, 'y' => $y];
         }
+
+        imagealphablending($canvas, true);
+        imagecopyresampled($canvas, $overlay, 0, 0, 0, 0, $width, $height, $width * $factor, $height * $factor);
     }
 
     /**
