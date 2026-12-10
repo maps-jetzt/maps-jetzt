@@ -4,7 +4,12 @@
 # Put parameters here that don't need to change on each machine where the app is deployed
 # https://symfony.com/doc/current/best_practices.html#use-parameters-for-application-configuration
 parameters:
-    static_map.tile_server_url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+    # In Produktion auf den eigenen Kachel-Proxy (https://maps.jetzt/tiles/osm/{z}/{x}/{y}.png)
+    # stellen: der cacht die Kacheln sieben Tage und schont so die OSM-Server.
+    env(STATIC_MAP_TILE_URL): 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+    static_map.tile_server_url: '%env(STATIC_MAP_TILE_URL)%'
+    # Kommagetrennte Liste erlaubter Tokens fuer Erzeugen und Loeschen. Leer = niemand.
+    env(STATIC_MAP_API_TOKENS): ''
     static_map.max_width: 2000
     static_map.max_height: 2000
 
@@ -33,6 +38,7 @@ services:
     App\Controller\StaticMapController:
         arguments:
             $publicDir: '%kernel.project_dir%/public'
+            $apiTokens: '%env(STATIC_MAP_API_TOKENS)%'
 
     App\Service\StaticMap\FontAwesomeIconMap:
         arguments:
@@ -45,3 +51,4 @@ services:
     App\Service\StaticMap\ImageComposer:
         arguments:
             $markerRenderer: '@App\Service\StaticMap\MarkerRenderer'
+            $fontPath: '%kernel.project_dir%/assets/fonts/DejaVuSans.ttf'

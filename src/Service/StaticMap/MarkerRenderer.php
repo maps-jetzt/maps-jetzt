@@ -93,8 +93,6 @@ class MarkerRenderer
         imagecopy($canvas, $finalSprite, $destX, $destY, 0, 0, $totalSize, $totalSize);
 
         // Clean up
-        imagedestroy($sprite);
-        imagedestroy($finalSprite);
     }
 
     /**
