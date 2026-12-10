@@ -21,7 +21,7 @@ class StaticMapController extends AbstractController
     private const int MIN_SIZE = 100;
     private const int MAX_ELEMENTS = 100;
     private const string MAPS_DIR = 'maps';
-    private const int RENDERER_VERSION = 3;
+    private const int RENDERER_VERSION = 4;
     private const array FORMATS = ['png' => 'image/png', 'webp' => 'image/webp'];
     private const int WEBP_QUALITY = 80;
     private const string FILENAME_PATTERN = '/^[a-f0-9]{32}\.(png|webp)$/';
