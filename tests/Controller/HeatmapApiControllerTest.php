@@ -31,7 +31,22 @@ class HeatmapApiControllerTest extends WebTestCase
 
     private static function json(string $method, string $url, array $data = []): array
     {
-        return [$method, $url, [], [], ['CONTENT_TYPE' => 'application/json'], json_encode($data)];
+        return [$method, $url, [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer test-token-a'], json_encode($data)];
+    }
+
+    #[\PHPUnit\Framework\Attributes\TestWith(['POST', '/api/heatmaps'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['PATCH', '/api/heatmaps/irgendeine'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['POST', '/api/heatmaps/irgendeine/polylines'])]
+    #[\PHPUnit\Framework\Attributes\TestWith(['DELETE', '/api/heatmaps/irgendeine/polylines/abc'])]
+    public function testWritingRequiresToken(string $method, string $url): void
+    {
+        $client = static::createClient();
+
+        $client->request($method, $url, [], [], ['CONTENT_TYPE' => 'application/json'], '{}');
+        self::assertSame(401, $client->getResponse()->getStatusCode());
+
+        $client->request($method, $url, [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_AUTHORIZATION' => 'Bearer falsch'], '{}');
+        self::assertSame(401, $client->getResponse()->getStatusCode());
     }
 
     public function testCreateHeatmap(): void
@@ -219,7 +234,7 @@ class HeatmapApiControllerTest extends WebTestCase
         $hash = $addData['hashes'][0];
 
         // Delete the polyline
-        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/{$hash}");
+        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/{$hash}", server: ['HTTP_AUTHORIZATION' => 'Bearer test-token-a']);
         self::assertSame(204, $client->getResponse()->getStatusCode());
 
         // Verify it's gone
@@ -235,7 +250,7 @@ class HeatmapApiControllerTest extends WebTestCase
 
         $client->request(...self::json('POST', '/api/heatmaps', ['identifier' => $identifier]));
 
-        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/00000000000000000000000000000000");
+        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/00000000000000000000000000000000", server: ['HTTP_AUTHORIZATION' => 'Bearer test-token-a']);
 
         self::assertSame(404, $client->getResponse()->getStatusCode());
     }
@@ -293,7 +308,7 @@ class HeatmapApiControllerTest extends WebTestCase
 
         // 4. Delete one polyline
         $hash = $list[0]['hash'];
-        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/{$hash}");
+        $client->request('DELETE', "/api/heatmaps/{$identifier}/polylines/{$hash}", server: ['HTTP_AUTHORIZATION' => 'Bearer test-token-a']);
         self::assertSame(204, $client->getResponse()->getStatusCode());
 
         // 5. Verify 4 remain
