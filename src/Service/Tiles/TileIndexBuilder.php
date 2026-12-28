@@ -30,7 +30,7 @@ final class TileIndexBuilder
     public function rebuild(): array
     {
         if (!is_dir($this->dir) && !@mkdir($this->dir, 0775, true) && !is_dir($this->dir)) {
-            throw new \RuntimeException('Kachelverzeichnis lässt sich nicht anlegen: ' . $this->dir);
+            throw new \RuntimeException('Cannot create tile directory: ' . $this->dir);
         }
 
         $found = [];
@@ -40,7 +40,7 @@ final class TileIndexBuilder
             $slug = basename($file, '.pmtiles');
 
             if (1 !== preg_match(self::SLUG_PATTERN, $slug)) {
-                $warnings[] = \sprintf('%s: Dateiname ist kein gültiger Slug, ausgelassen', basename($file));
+                $warnings[] = \sprintf('%s: file name is not a valid slug, skipped', basename($file));
                 continue;
             }
 
@@ -51,17 +51,17 @@ final class TileIndexBuilder
 
                 // Die Auslieferung reicht die gepackten Bytes durch; etwas anderes als gzip liefert OpenFreeMap nicht.
                 if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
-                    throw new \RuntimeException('nur gzip-gepackte Vektorkacheln');
+                    throw new \RuntimeException('only gzip-compressed vector tiles are supported');
                 }
             } catch (\RuntimeException $exception) {
-                $warnings[] = \sprintf('%s: %s, ausgelassen', basename($file), $exception->getMessage());
+                $warnings[] = \sprintf('%s: %s, skipped', basename($file), $exception->getMessage());
                 continue;
             }
 
             $sidecar = $this->readSidecar($slug);
 
             if (null === $sidecar) {
-                $warnings[] = \sprintf('%s: keine Begleitdatei %s.json, Angaben aus dem Archivkopf', basename($file), $slug);
+                $warnings[] = \sprintf('%s: no sidecar %s.json, using the archive header', basename($file), $slug);
                 $sidecar = [];
             }
 
@@ -104,7 +104,7 @@ final class TileIndexBuilder
                 $base ??= $area;
 
                 if ($base !== $area) {
-                    $warnings[] = \sprintf('%s.pmtiles: zweite Grundkarte, es gilt %s', $area['slug'], $base['slug']);
+                    $warnings[] = \sprintf('%s.pmtiles: second base archive, %s stays in use', $area['slug'], $base['slug']);
                 }
 
                 continue;
@@ -166,7 +166,7 @@ final class TileIndexBuilder
         if (false === @file_put_contents($temporary, $content) || !@rename($temporary, $file)) {
             @unlink($temporary);
 
-            throw new \RuntimeException('Kann nicht schreiben: ' . $file);
+            throw new \RuntimeException('Cannot write: ' . $file);
         }
     }
 

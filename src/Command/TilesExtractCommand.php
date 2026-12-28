@@ -23,7 +23,7 @@ use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
  */
 #[AsCommand(
     name: 'app:tiles:extract',
-    description: 'Schneidet ein Gebiet aus dem Planet-Archiv und nimmt es in den Kachel-Spiegel auf',
+    description: 'Extract an area from the planet archive and add it to the tile mirror',
 )]
 class TilesExtractCommand extends Command
 {
@@ -46,16 +46,16 @@ class TilesExtractCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addArgument('slug', InputArgument::REQUIRED, 'Kennung des Gebiets, zugleich Dateiname ([a-z0-9-]+)')
-            ->addOption('bbox', null, InputOption::VALUE_REQUIRED, 'Rechteck: minLon,minLat,maxLon,maxLat')
-            ->addOption('region', null, InputOption::VALUE_REQUIRED, 'GeoJSON-Datei mit Polygon statt (oder zusätzlich zu) --bbox')
-            ->addOption('name', null, InputOption::VALUE_REQUIRED, 'Anzeigename (Vorgabe: der Slug)')
-            ->addOption('kind', null, InputOption::VALUE_REQUIRED, '"area" oder "base" (weltweite Grundkarte der kleinen Zoomstufen)', 'area')
-            ->addOption('minzoom', null, InputOption::VALUE_REQUIRED, 'Kleinste Zoomstufe')
-            ->addOption('maxzoom', null, InputOption::VALUE_REQUIRED, 'Größte Zoomstufe (Vorgabe bei "base": ' . self::BASE_MAXZOOM . ')')
-            ->addOption('source', null, InputOption::VALUE_REQUIRED, 'Planet-Archiv als URL oder Pfad, "latest" sucht den neuesten Stand (Vorgabe: TILES_SOURCE)')
-            ->addOption('criticalmass-id', null, InputOption::VALUE_REQUIRED, 'ID der Stadt bei criticalmass.in')
-            ->addOption('criticalmass-slug', null, InputOption::VALUE_REQUIRED, 'Slug der Stadt bei criticalmass.in');
+            ->addArgument('slug', InputArgument::REQUIRED, 'Area identifier, also used as file name ([a-z0-9-]+)')
+            ->addOption('bbox', null, InputOption::VALUE_REQUIRED, 'Bounding box: minLon,minLat,maxLon,maxLat')
+            ->addOption('region', null, InputOption::VALUE_REQUIRED, 'GeoJSON file with a polygon, instead of (or in addition to) --bbox')
+            ->addOption('name', null, InputOption::VALUE_REQUIRED, 'Display name (default: the slug)')
+            ->addOption('kind', null, InputOption::VALUE_REQUIRED, '"area" or "base" (world-wide archive for the low zoom levels)', 'area')
+            ->addOption('minzoom', null, InputOption::VALUE_REQUIRED, 'Minimum zoom level')
+            ->addOption('maxzoom', null, InputOption::VALUE_REQUIRED, 'Maximum zoom level (default for "base": ' . self::BASE_MAXZOOM . ')')
+            ->addOption('source', null, InputOption::VALUE_REQUIRED, 'Planet archive as URL or path, "latest" looks up the newest version (default: TILES_SOURCE)')
+            ->addOption('criticalmass-id', null, InputOption::VALUE_REQUIRED, 'City id at criticalmass.in')
+            ->addOption('criticalmass-slug', null, InputOption::VALUE_REQUIRED, 'City slug at criticalmass.in');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -67,21 +67,21 @@ class TilesExtractCommand extends Command
         try {
             // Der Slug wird Dateiname: nichts durchlassen, was aus dem Verzeichnis herausführt.
             if (1 !== preg_match(TileIndexBuilder::SLUG_PATTERN, $slug)) {
-                throw new \InvalidArgumentException('Ungültiger Slug, erlaubt ist [a-z0-9-]+: ' . $slug);
+                throw new \InvalidArgumentException('Invalid slug, allowed is [a-z0-9-]+: ' . $slug);
             }
 
             if (!\in_array($kind, ['area', 'base'], true)) {
-                throw new \InvalidArgumentException('--kind muss "area" oder "base" sein.');
+                throw new \InvalidArgumentException('--kind must be "area" or "base".');
             }
 
             if (null !== $region && !is_file($region)) {
-                throw new \InvalidArgumentException('--region: Datei nicht gefunden: ' . $region);
+                throw new \InvalidArgumentException('--region: file not found: ' . $region);
             }
 
             $bbox = self::parseBbox($input->getOption('bbox'));
 
             if ('area' === $kind && null === $bbox && null === $region) {
-                throw new \InvalidArgumentException('Ein Gebiet braucht --bbox oder --region.');
+                throw new \InvalidArgumentException('An area needs --bbox or --region.');
             }
 
             $zooms = [];
@@ -90,7 +90,7 @@ class TilesExtractCommand extends Command
                 $value = $input->getOption($option) ?? ('base' === $kind && 'maxzoom' === $option ? (string) self::BASE_MAXZOOM : null);
 
                 if (null !== $value && (!ctype_digit($value) || (int) $value > 14)) {
-                    throw new \InvalidArgumentException("--$option muss zwischen 0 und 14 liegen.");
+                    throw new \InvalidArgumentException("--$option must be between 0 and 14.");
                 }
 
                 $zooms[$option] = $value;
@@ -107,14 +107,14 @@ class TilesExtractCommand extends Command
 
         try {
             if (!is_dir($this->dir) && !@mkdir($this->dir, 0775, true) && !is_dir($this->dir)) {
-                throw new \RuntimeException('Kachelverzeichnis lässt sich nicht anlegen: ' . $this->dir);
+                throw new \RuntimeException('Cannot create tile directory: ' . $this->dir);
             }
 
             $source = (string) ($input->getOption('source') ?? $this->defaultSource);
 
             if ('' === $source || 'latest' === $source) {
                 $source = $this->planet->latest();
-                $output->writeln("Neuester Stand: <info>$source</info>");
+                $output->writeln("Latest planet: <info>$source</info>");
             }
 
             // Als Liste an proc_open: kein Shell-Aufruf, also nichts zu maskieren.
@@ -133,7 +133,7 @@ class TilesExtractCommand extends Command
             $tiles = $reader->verify();
 
             if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
-                throw new \RuntimeException('Das Ergebnis enthält keine gzip-gepackten Vektorkacheln.');
+                throw new \RuntimeException('The result does not contain gzip-compressed vector tiles.');
             }
 
             $metadata = $reader->metadata();
@@ -161,7 +161,7 @@ class TilesExtractCommand extends Command
             ];
 
             if (!rename($temporary, $target)) {
-                throw new \RuntimeException('Kann das neue Archiv nicht an seinen Platz schieben: ' . $target);
+                throw new \RuntimeException('Cannot move the new archive into place: ' . $target);
             }
 
             TileIndexBuilder::writeAtomically($this->dir . '/' . $slug . '.json', json_encode($sidecar, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n");
@@ -177,7 +177,7 @@ class TilesExtractCommand extends Command
             $output->writeln("<comment>$warning</comment>");
         }
 
-        $output->writeln(\sprintf('<info>%s: %d Kacheln, %.1f MB, Stand %s. %d Archive im Index.</info>', $slug, $tiles, $sidecar['file_size'] / 1048576, $sidecar['source_version'] ?? 'unbekannt', \count($result['areas'])));
+        $output->writeln(\sprintf('<info>%s: %d tiles, %.1f MB, version %s. %d archives in the index.</info>', $slug, $tiles, $sidecar['file_size'] / 1048576, $sidecar['source_version'] ?? 'unknown', \count($result['areas'])));
 
         return Command::SUCCESS;
     }
@@ -194,13 +194,13 @@ class TilesExtractCommand extends Command
         $parts = explode(',', $option);
 
         if (4 !== \count($parts) || $parts !== array_filter($parts, is_numeric(...))) {
-            throw new \InvalidArgumentException('--bbox erwartet vier Zahlen: minLon,minLat,maxLon,maxLat');
+            throw new \InvalidArgumentException('--bbox expects four numbers: minLon,minLat,maxLon,maxLat');
         }
 
         [$minLon, $minLat, $maxLon, $maxLat] = $bbox = array_map(floatval(...), $parts);
 
         if ($minLon >= $maxLon || $minLat >= $maxLat || $minLon < -180 || $maxLon > 180 || $minLat < -90 || $maxLat > 90) {
-            throw new \InvalidArgumentException('--bbox liegt nicht auf der Erde oder ist verdreht: minLon,minLat,maxLon,maxLat');
+            throw new \InvalidArgumentException('--bbox is out of range or reversed: minLon,minLat,maxLon,maxLat');
         }
 
         return $bbox;
@@ -214,7 +214,7 @@ class TilesExtractCommand extends Command
         $process = @proc_open($command, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
 
         if (!\is_resource($process)) {
-            throw new \RuntimeException('go-pmtiles lässt sich nicht starten (PMTILES_BINARY): ' . $this->binary);
+            throw new \RuntimeException('Cannot start go-pmtiles (PMTILES_BINARY): ' . $this->binary);
         }
 
         // Fortschritt von go-pmtiles unverändert durchreichen.
@@ -226,7 +226,7 @@ class TilesExtractCommand extends Command
         $exitCode = proc_close($process);
 
         if (0 !== $exitCode) {
-            throw new \RuntimeException(\sprintf('go-pmtiles endete mit Code %d, das bisherige Archiv bleibt.', $exitCode));
+            throw new \RuntimeException(\sprintf('go-pmtiles exited with code %d, the previous archive stays in place.', $exitCode));
         }
     }
 }

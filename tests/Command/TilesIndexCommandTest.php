@@ -34,7 +34,7 @@ class TilesIndexCommandTest extends KernelTestCase
         $tester->execute([]);
 
         $tester->assertCommandIsSuccessful();
-        self::assertStringContainsString('3 Archive im Index', $tester->getDisplay());
+        self::assertStringContainsString('3 archives in the index', $tester->getDisplay());
         self::assertStringContainsString('kaputt.pmtiles', $tester->getDisplay());
         self::assertSame(['city', 'region'], array_column((include $this->dir . '/' . TileIndex::FILE)['areas'], 'slug'));
     }

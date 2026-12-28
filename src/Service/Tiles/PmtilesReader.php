@@ -105,7 +105,7 @@ final class PmtilesReader
             return $tileId - $entryId < $runLength && $length > 0 ? [$header['tileDataOffset'] + $offset, $length] : null;
         }
 
-        throw new \RuntimeException('PMTiles: Verzeichnisse zu tief verschachtelt: ' . $this->path);
+        throw new \RuntimeException('PMTiles: directories nested too deeply: ' . $this->path);
     }
 
     /**
@@ -124,7 +124,7 @@ final class PmtilesReader
             $handle = @fopen($this->path, 'rb');
 
             if (false === $handle) {
-                throw new \RuntimeException('PMTiles: kann Archiv nicht öffnen: ' . $this->path);
+                throw new \RuntimeException('PMTiles: cannot open archive: ' . $this->path);
             }
 
             $this->handle = $handle;
@@ -134,7 +134,7 @@ final class PmtilesReader
 
         // Lokale Dateien liefern in einem fread alles; weniger heißt: Datei zu kurz.
         if (false === $data || \strlen($data) !== $length) {
-            throw new \RuntimeException(\sprintf('PMTiles: %d Bytes ab %d nicht lesbar: %s', $length, $offset, $this->path));
+            throw new \RuntimeException(\sprintf('PMTiles: cannot read %d bytes at offset %d: %s', $length, $offset, $this->path));
         }
 
         return $data;
@@ -169,7 +169,7 @@ final class PmtilesReader
         $header = $this->header();
 
         if ($header['tileDataOffset'] + $header['tileDataLength'] > (int) @filesize($this->path)) {
-            throw new \RuntimeException('PMTiles: Datei kürzer als im Kopf angegeben: ' . $this->path);
+            throw new \RuntimeException('PMTiles: file is shorter than its header says: ' . $this->path);
         }
 
         $tiles = 0;
@@ -181,12 +181,12 @@ final class PmtilesReader
             foreach ($ids as $i => $id) {
                 if ($runLengths[$i] > 0) {
                     if ($offsets[$i] + $lengths[$i] > $header['tileDataLength']) {
-                        throw new \RuntimeException('PMTiles: Eintrag zeigt hinter die Kacheldaten: ' . $this->path);
+                        throw new \RuntimeException('PMTiles: entry points beyond the tile data: ' . $this->path);
                     }
 
                     $tiles += $runLengths[$i];
                 } elseif ($depth >= self::MAX_DEPTH) {
-                    throw new \RuntimeException('PMTiles: Verzeichnisse zu tief verschachtelt: ' . $this->path);
+                    throw new \RuntimeException('PMTiles: directories nested too deeply: ' . $this->path);
                 } else {
                     $pending[] = [$this->readDirectory($header['leafDirectoryOffset'] + $offsets[$i], $lengths[$i]), $depth + 1];
                 }
@@ -195,7 +195,7 @@ final class PmtilesReader
 
         // 0 im Kopf heißt "unbekannt".
         if (0 === $tiles || ($header['addressedTiles'] > 0 && $header['addressedTiles'] !== $tiles)) {
-            throw new \RuntimeException(\sprintf('PMTiles: %d Kacheln in den Verzeichnissen, %d laut Kopf: %s', $tiles, $header['addressedTiles'], $this->path));
+            throw new \RuntimeException(\sprintf('PMTiles: %d tiles in the directories, %d according to the header: %s', $tiles, $header['addressedTiles'], $this->path));
         }
 
         return $tiles;
@@ -297,7 +297,7 @@ final class PmtilesReader
 
         // Jeder Eintrag belegt mindestens ein Byte je Spalte.
         if ($count < 0 || $count * 4 > $size) {
-            throw new \RuntimeException('PMTiles: Verzeichnis beschädigt (Anzahl der Einträge)');
+            throw new \RuntimeException('PMTiles: corrupt directory (entry count)');
         }
 
         $ids = [];
@@ -391,7 +391,7 @@ final class PmtilesReader
         }
 
         if ($p !== $size) {
-            throw new \RuntimeException('PMTiles: Verzeichnis beschädigt (Länge passt nicht)');
+            throw new \RuntimeException('PMTiles: corrupt directory (length mismatch)');
         }
 
         return [$ids, $runLengths, $lengths, $offsets];
@@ -424,14 +424,14 @@ final class PmtilesReader
         $handle = @fopen($this->path, 'rb');
 
         if (false === $handle) {
-            throw new \RuntimeException('PMTiles: kann Archiv nicht öffnen: ' . $this->path);
+            throw new \RuntimeException('PMTiles: cannot open archive: ' . $this->path);
         }
 
         $this->handle = $handle;
         $first = (string) fread($handle, self::FIRST_READ);
 
         if (\strlen($first) < self::HEADER_SIZE || !str_starts_with($first, "PMTiles\x03")) {
-            throw new \RuntimeException('PMTiles: kein PMTiles-v3-Archiv: ' . $this->path);
+            throw new \RuntimeException('PMTiles: not a PMTiles v3 archive: ' . $this->path);
         }
 
         $header = unpack(
@@ -498,7 +498,7 @@ final class PmtilesReader
         }
 
         if (self::COMPRESSION_GZIP !== $compression || false === $plain = @gzdecode($bytes)) {
-            throw new \RuntimeException('PMTiles: Verzeichnis nicht entpackbar: ' . $this->path);
+            throw new \RuntimeException('PMTiles: cannot decompress directory: ' . $this->path);
         }
 
         return $plain;

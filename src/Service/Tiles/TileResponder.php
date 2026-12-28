@@ -76,7 +76,7 @@ final class TileResponder
                 if ($gzip) {
                     $response->headers->set('Content-Encoding', 'gzip');
                 } elseif (false === $body = @gzdecode($body)) {
-                    throw new \RuntimeException('Kachel nicht entpackbar');
+                    throw new \RuntimeException('cannot decompress tile');
                 }
 
                 $response->headers->set('Content-Type', self::CONTENT_TYPE);
@@ -85,7 +85,7 @@ final class TileResponder
                 return $response->setContent($body);
             } catch (\Throwable $exception) {
                 // Ein beschädigtes Archiv darf für Besucher kein 500 sein: nächstes Archiv, sonst Umleitung.
-                $this->logger->error('Kachel-Archiv {slug} nicht lesbar: {message}', ['slug' => $area['slug'], 'message' => $exception->getMessage(), 'tile' => "$z/$x/$y", 'exception' => $exception]);
+                $this->logger->error('Tile archive {slug} is not readable: {message}', ['slug' => $area['slug'], 'message' => $exception->getMessage(), 'tile' => "$z/$x/$y", 'exception' => $exception]);
             }
         }
 

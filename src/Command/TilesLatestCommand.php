@@ -11,7 +11,7 @@ use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 #[AsCommand(
     name: 'app:tiles:latest',
-    description: 'Nennt die Adresse des neuesten Planet-Archivs von OpenFreeMap',
+    description: 'Print the URL of the newest OpenFreeMap planet archive',
 )]
 class TilesLatestCommand extends Command
 {

@@ -11,7 +11,7 @@ use Symfony\Component\Console\Output\OutputInterface;
 
 #[AsCommand(
     name: 'app:tiles:index',
-    description: 'Baut den Index des Kachel-Spiegels aus den Archiven in TILES_DIR neu',
+    description: 'Rebuild the tile mirror index from the archives in TILES_DIR',
 )]
 class TilesIndexCommand extends Command
 {
@@ -25,7 +25,7 @@ class TilesIndexCommand extends Command
         $result = $this->builder->rebuild();
 
         new Table($output)
-            ->setHeaders(['Slug', 'Art', 'Stand', 'Zoom', 'Name'])
+            ->setHeaders(['Slug', 'Kind', 'Version', 'Zoom', 'Name'])
             ->setRows(array_map(static fn (array $area): array => [
                 $area['slug'], $area['kind'], $area['version'] ?: '?', $area['minzoom'] . '-' . $area['maxzoom'], $area['name'],
             ], $result['areas']))
@@ -35,7 +35,7 @@ class TilesIndexCommand extends Command
             $output->writeln("<comment>$warning</comment>");
         }
 
-        $output->writeln(\sprintf('<info>%d Archive im Index.</info>', \count($result['areas'])));
+        $output->writeln(\sprintf('<info>%d archives in the index.</info>', \count($result['areas'])));
 
         return Command::SUCCESS;
     }

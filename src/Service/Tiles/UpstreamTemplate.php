@@ -53,7 +53,7 @@ final class UpstreamTemplate
     {
         // Nur https und alle drei Platzhalter: sonst leiten wir Besucher ins Leere oder auf fremde Schemata.
         if (!str_starts_with($template, 'https://') || !str_contains($template, '{z}') || !str_contains($template, '{x}') || !str_contains($template, '{y}')) {
-            throw new \InvalidArgumentException('Keine brauchbare Kachel-Vorlage: ' . $template);
+            throw new \InvalidArgumentException('Not a usable tile URL template: ' . $template);
         }
 
         if (!is_dir($this->dir)) {

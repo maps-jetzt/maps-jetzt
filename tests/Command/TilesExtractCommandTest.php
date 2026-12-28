@@ -98,7 +98,7 @@ class TilesExtractCommandTest extends TestCase
 
         self::assertSame(1, $tester->getStatusCode());
         self::assertStringContainsString('Verbindung abgebrochen', $tester->getDisplay());
-        self::assertStringContainsString('Code 3', $tester->getDisplay());
+        self::assertStringContainsString('code 3', $tester->getDisplay());
         self::assertSame($archive, file_get_contents($this->dir . '/city.pmtiles'));
         self::assertSame($sidecar, file_get_contents($this->dir . '/city.json'));
         self::assertSame($index, file_get_contents($this->dir . '/' . TileIndex::FILE));

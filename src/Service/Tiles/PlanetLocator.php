@@ -30,7 +30,7 @@ final class PlanetLocator
         ])->getContent();
 
         if (0 === preg_match_all('#areas/planet/(\d{8}_\d{6}_pt)/tiles\.pmtiles#', $index, $matches)) {
-            throw new \RuntimeException('Kein Planet-Archiv in ' . $this->indexUrl);
+            throw new \RuntimeException('No planet archive listed in ' . $this->indexUrl);
         }
 
         return substr($this->indexUrl, 0, (int) strrpos($this->indexUrl, '/')) . '/areas/planet/' . max($matches[1]) . '/tiles.pmtiles';

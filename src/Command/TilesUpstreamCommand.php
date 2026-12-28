@@ -17,7 +17,7 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  */
 #[AsCommand(
     name: 'app:tiles:upstream',
-    description: 'Holt die aktuelle Kachel-Vorlage von OpenFreeMap für Umleitungen',
+    description: 'Fetch the current OpenFreeMap tile URL template used for redirects',
 )]
 class TilesUpstreamCommand extends Command
 {
@@ -43,7 +43,7 @@ class TilesUpstreamCommand extends Command
             $this->upstream->store(\is_string($template) ? $template : '');
         } catch (ExceptionInterface|\InvalidArgumentException|\RuntimeException $exception) {
             // Die bisherige Vorlage bleibt liegen und gilt weiter, bis ihre TTL abläuft.
-            $output->writeln(\sprintf('<error>Vorlage von %s nicht geholt: %s</error>', $this->tileJsonUrl, $exception->getMessage()));
+            $output->writeln(\sprintf('<error>Could not fetch the template from %s: %s</error>', $this->tileJsonUrl, $exception->getMessage()));
 
             return Command::FAILURE;
         }
