@@ -24,6 +24,10 @@ parameters:
     tiles.upstream_tilejson: '%env(TILES_UPSTREAM)%'
     # So lange gilt eine geholte Vorlage höchstens; danach antwortet der Spiegel lieber mit 404 als ins Leere umzuleiten.
     tiles.upstream_ttl: 86400
+    # Ausschneiden (app:tiles:extract): go-pmtiles und das Planet-Archiv, "latest" = neuester Stand laut files.txt.
+    env(PMTILES_BINARY): 'pmtiles'
+    env(TILES_SOURCE): 'latest'
+    tiles.planet_index: 'https://btrfs.openfreemap.com/files.txt'
 
 services:
     # default configuration for services in *this* file

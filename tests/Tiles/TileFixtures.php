@@ -124,7 +124,10 @@ final class TileFixtures
 
     public static function removeDir(string $dir): void
     {
-        array_map(unlink(...), glob($dir . '/{,.}[!.]*', \GLOB_BRACE) ?: []);
+        foreach (glob($dir . '/{,.}[!.]*', \GLOB_BRACE) ?: [] as $entry) {
+            is_dir($entry) ? self::removeDir($entry) : unlink($entry);
+        }
+
         @rmdir($dir);
     }
 

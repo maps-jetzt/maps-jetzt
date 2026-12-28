@@ -60,7 +60,7 @@ class TileRequestSubscriber implements EventSubscriberInterface
 
         if ('/planet' === $path) {
             $event->setResponse($this->responder->tileJson($request));
-        } elseif (1 === preg_match('#^/(\d{1,2})/(\d{1,8})/(\d{1,8})\.pbf$#', $path, $match)) {
+        } elseif (1 === preg_match('#^/(\d{1,2})/(\d{1,8})/(\d{1,8})\.pbf$#D', $path, $match)) {
             $event->setResponse($this->responder->tile($request, (int) $match[1], (int) $match[2], (int) $match[3]));
         } else {
             return;

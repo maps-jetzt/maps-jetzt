@@ -14,7 +14,8 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
  */
 final class TileIndexBuilder
 {
-    public const string SLUG_PATTERN = '/^[a-z0-9-]+$/';
+    /** Mit D: ohne den Schalter ließe "$" einen Zeilenumbruch am Ende durch. */
+    public const string SLUG_PATTERN = '/^[a-z0-9-]+$/D';
 
     public function __construct(
         private readonly TileIndex $index,

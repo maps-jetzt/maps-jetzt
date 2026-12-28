@@ -38,4 +38,20 @@ class TilesIndexCommandTest extends KernelTestCase
         self::assertStringContainsString('kaputt.pmtiles', $tester->getDisplay());
         self::assertSame(['city', 'region'], array_column((include $this->dir . '/' . TileIndex::FILE)['areas'], 'slug'));
     }
+
+    /**
+     * Die übrigen Kommandos laufen in ihren Tests ohne Kernel; hier nur: der Container baut sie zusammen.
+     */
+    public function testExtractCommandIsWiredAndRejectsBadSlugs(): void
+    {
+        $application = new Application(self::bootKernel());
+        $tester = new CommandTester($application->find('app:tiles:extract'));
+
+        self::assertSame(2, $tester->execute(['slug' => 'Nicht_Erlaubt', '--bbox' => '9.95,53.5,10.05,53.56']));
+        self::assertSame([], glob($this->dir . '/*'));
+
+        foreach (['app:tiles:latest', 'app:tiles:upstream'] as $name) {
+            self::assertSame($name, $application->find($name)->getName());
+        }
+    }
 }
