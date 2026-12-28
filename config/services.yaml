@@ -13,6 +13,10 @@ parameters:
     static_map.max_width: 2000
     static_map.max_height: 2000
 
+    # Kachel-Spiegel (tiles.maps.jetzt): Archive, Begleitdateien und Index liegen in TILES_DIR.
+    env(TILES_DIR): '%kernel.project_dir%/var/tiles'
+    tiles.dir: '%env(TILES_DIR)%'
+
 services:
     # default configuration for services in *this* file
     _defaults:
