@@ -221,7 +221,7 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 | `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
 | `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
 
-`TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table) and `_upstream.json` (redirect target). Put it outside the release directory if deployments replace `var/`.
+`TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table) and `_upstream.json` (redirect target). Put it outside the release directory if deployments replace `var/`. Only the deploy user should be able to write there: `_index.php` is PHP code that every tile request includes.
 
 A sidecar looks like this:
 
