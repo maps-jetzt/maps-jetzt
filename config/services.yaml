@@ -16,6 +16,14 @@ parameters:
     # Kachel-Spiegel (tiles.maps.jetzt): Archive, Begleitdateien und Index liegen in TILES_DIR.
     env(TILES_DIR): '%kernel.project_dir%/var/tiles'
     tiles.dir: '%env(TILES_DIR)%'
+    # Nur auf diesem Host werden Kacheln ausgeliefert; die Routen der Hauptseite bleiben unberührt.
+    env(TILES_HOST): 'tiles.maps.jetzt'
+    tiles.host: '%env(TILES_HOST)%'
+    # TileJSON von OpenFreeMap: nennt die aktuelle Kachel-Vorlage für Umleitungen (app:tiles:upstream).
+    env(TILES_UPSTREAM): 'https://tiles.openfreemap.org/planet'
+    tiles.upstream_tilejson: '%env(TILES_UPSTREAM)%'
+    # So lange gilt eine geholte Vorlage höchstens; danach antwortet der Spiegel lieber mit 404 als ins Leere umzuleiten.
+    tiles.upstream_ttl: 86400
 
 services:
     # default configuration for services in *this* file

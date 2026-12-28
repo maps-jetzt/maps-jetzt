@@ -49,7 +49,7 @@ class PmtilesReaderTest extends TestCase
         self::assertSame([9.8, 53.4, 10.2, 53.6], [$header['minLon'], $header['minLat'], $header['maxLon'], $header['maxLat']]);
         self::assertSame(PmtilesReader::COMPRESSION_GZIP, $header['tileCompression']);
         self::assertSame(PmtilesReader::TILE_TYPE_MVT, $header['tileType']);
-        self::assertSame(453, $header['addressedTiles']);
+        self::assertSame(452, $header['addressedTiles']);
 
         $metadata = $reader->metadata();
         self::assertSame('2026-12-20', $metadata['osm_date']);

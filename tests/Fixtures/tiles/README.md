@@ -8,7 +8,7 @@ nur durch, auf den Inhalt kommt es nicht an.
 | Archiv | Inhalt | deckt ab |
 |---|---|---|
 | `world.pmtiles` | Grundkarte z0–5, 1365 Kacheln in 143 Einträgen | `run_length > 1` (längster Lauf 672), mehrfach genutzte Inhalte |
-| `region.pmtiles` | z0–14, 453 Kacheln, Stand `20261220_080001_pt` | 7 Blattverzeichnisse, Läufe auf z12, eine fehlende Kachel im Rechteck |
+| `region.pmtiles` | z0–14, 452 Kacheln, Stand `20261220_080001_pt` | 7 Blattverzeichnisse, Läufe auf z12, zwei fehlende Kacheln im Rechteck (innen und am Rand) |
 | `city.pmtiles` | z0–14, 63 Kacheln, liegt in `region`, Stand `20261227_080001_pt` | Überlappung, Polygon-Ausschnitt mit zwei fehlenden Kacheln |
 
 Was in welchem Archiv liegt, steht in `tests/Tiles/TileFixtures.php`; der Generator und
@@ -40,7 +40,7 @@ geschrieben hat. Ausgabe des letzten Laufs:
 ```
 world   14307 Bytes, 1365 Kacheln, 143 Einträge (20 mit run_length > 1, längster Lauf 672), 123 Inhalte, 0 Blätter
   go-pmtiles: verify ok, 1365 Kacheln byteweise verglichen
-region  51030 Bytes,  453 Kacheln, 430 Einträge (6 mit run_length > 1, längster Lauf 18), 424 Inhalte, 7 Blätter
+region  50850 Bytes,  452 Kacheln, 429 Einträge (6 mit run_length > 1, längster Lauf 18), 423 Inhalte, 7 Blätter
   go-pmtiles: verify ok, 454 Kacheln byteweise verglichen
 city     7828 Bytes,   63 Kacheln,  63 Einträge (0 mit run_length > 1, längster Lauf 1), 63 Inhalte, 0 Blätter
   go-pmtiles: verify ok, 65 Kacheln byteweise verglichen

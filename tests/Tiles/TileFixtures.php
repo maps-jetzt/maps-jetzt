@@ -14,7 +14,7 @@ final class TileFixtures
     /**
      * world:  Grundkarte z0-5, außerhalb Europas überall dieselbe Kachel -> lange Läufe (run_length > 1).
      * region: z0-14 mit Blattverzeichnissen (64 Einträge je Blatt), älterer Stand, z12 einheitlich,
-     *         per Bounding-Box ausgeschnitten, eine Kachel fehlt trotzdem (-> 204).
+     *         per Bounding-Box ausgeschnitten, zwei Kacheln fehlen trotzdem (innen -> 204, am Rand -> Umleitung).
      * city:   liegt in region, neuerer Stand, per Polygon ausgeschnitten: fehlende Kacheln
      *         müssen aus region kommen.
      */
@@ -27,7 +27,7 @@ final class TileFixtures
         'region' => [
             'name' => 'Region', 'kind' => 'area', 'bbox' => [9.8, 53.4, 10.2, 53.6],
             'minzoom' => 0, 'maxzoom' => 14, 'version' => '20261220_080001_pt', 'region' => false,
-            'leaf_size' => 64, 'holes' => [self::TILE_REGION_HOLE],
+            'leaf_size' => 64, 'holes' => [self::TILE_REGION_HOLE, self::TILE_REGION_EDGE_HOLE],
         ],
         'city' => [
             'name' => 'Stadt', 'kind' => 'area', 'bbox' => [9.95, 53.5, 10.05, 53.56],
@@ -44,6 +44,8 @@ final class TileFixtures
     public const array TILE_CITY_HOLE = [14, 8646, 5294];
     /** Liegt nur im Rechteck von region und fehlt dort. */
     public const array TILE_REGION_HOLE = [14, 8652, 5303];
+    /** Fehlt ebenfalls in region, liegt aber in der äußersten Spalte des Rechtecks. */
+    public const array TILE_REGION_EDGE_HOLE = [14, 8638, 5300];
     /** Weit weg von allen Gebieten. */
     public const array TILE_OUTSIDE = [14, 8800, 5373];
 

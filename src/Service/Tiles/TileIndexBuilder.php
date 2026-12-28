@@ -48,8 +48,9 @@ final class TileIndexBuilder
                 $header = $reader->header();
                 $metadata = $reader->metadata();
 
-                if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || !\in_array($header['tileCompression'], [PmtilesReader::COMPRESSION_NONE, PmtilesReader::COMPRESSION_GZIP], true)) {
-                    throw new \RuntimeException('nur Vektorkacheln, gzip-gepackt oder unkomprimiert');
+                // Die Auslieferung reicht die gepackten Bytes durch; etwas anderes als gzip liefert OpenFreeMap nicht.
+                if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
+                    throw new \RuntimeException('nur gzip-gepackte Vektorkacheln');
                 }
             } catch (\RuntimeException $exception) {
                 $warnings[] = \sprintf('%s: %s, ausgelassen', basename($file), $exception->getMessage());
@@ -80,7 +81,6 @@ final class TileIndexBuilder
                     'range' => self::tileRange($bbox),
                     // Per Rechteck ausgeschnitten: was dort fehlt, fehlt auch in der Quelle.
                     'exact' => false === ($sidecar['region'] ?? null),
-                    'gzip' => PmtilesReader::COMPRESSION_GZIP === $header['tileCompression'],
                 ],
                 'metadata' => $metadata,
             ];
