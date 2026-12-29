@@ -1,0 +1,98 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% set statuses = {
+    current: ['aktuell', 'success'],
+    outdated: ['veraltet', 'warning'],
+    unknown: ['Stand unklar', 'secondary'],
+    unindexed: ['nicht im Index', 'danger'],
+    missing: ['Archiv fehlt', 'danger'],
+    damaged: ['Archiv beschädigt', 'danger'],
+    removed: ['entfernt', 'secondary'],
+} %}
+
+{% macro number(value) %}{{ value|number_format(0, ',', '.') }}{% endmacro %}
+{% macro size(bytes) %}{{ bytes is null ? '–' : bytes < 1048576 ? (bytes / 1024)|number_format(0, ',', '.') ~ ' KB' : (bytes / 1048576)|number_format(bytes < 10485760 ? 1 : 0, ',', '.') ~ ' MB' }}{% endmacro %}
+{% macro age(days) %}{{ days is null ? '–' : days <= 0 ? 'heute' : days == 1 ? '1 Tag' : days ~ ' Tage' }}{% endmacro %}
+{% macro column(label, key, sort) %}<a href="{{ path('tiles_admin_overview', {sort: key}) }}" {% if key == sort %}aria-current="true"{% endif %}>{{ label }}</a>{% if key == sort %}&nbsp;↓{% endif %}{% endmacro %}
+
+{% block content %}
+    <h1 class="h3">Gebiete</h1>
+
+    <div class="row g-3 mb-3">
+        <div class="col-md-6">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary">Neuester Planet-Stand</h2>
+                {% if planet %}
+                    <div class="h4 mb-1">{{ planet.date ? planet.date|date('d.m.Y', 'UTC') : planet.version }}</div>
+                    <div class="small text-body-secondary text-break">{{ planet.version }}, geprüft am {{ planet.checked_at|date('d.m.Y H:i') }}</div>
+                    {% if planet.checked_at < 'now'|date('U') - 172800 %}
+                        <div class="small text-danger">Seit über zwei Tagen nicht geprüft: Läuft app:tiles:latest im Cron, ist OpenFreeMap erreichbar?</div>
+                    {% endif %}
+                {% else %}
+                    <div class="h4 mb-1">unbekannt</div>
+                    <div class="small text-body-secondary">Noch nie geprüft. Das macht app:tiles:latest, am besten täglich im Cron.</div>
+                {% endif %}
+            </div></div>
+        </div>
+        <div class="col-md-6">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary">Zu OpenFreeMap umgeleitet</h2>
+                <div class="h4 mb-1">{{ _self.number(redirected.week) }} <small class="text-body-secondary">in 7 Tagen</small></div>
+                <div class="small text-body-secondary">
+                    {{ _self.number(redirected.month) }} in 30 Tagen{% if total.month > 0 %}, {{ (redirected.month / total.month * 100)|number_format(0, ',', '.') }} % aller Anfragen{% endif %}
+                </div>
+            </div></div>
+        </div>
+    </div>
+
+    {% if areas is empty %}
+        <p>Es gibt noch keine Gebiete. Das erste schneidet app:tiles:extract aus.</p>
+    {% else %}
+        <table class="table align-middle areas">
+            <thead class="align-bottom">
+            <tr>
+                <th scope="col">{{ _self.column('Gebiet', 'name', sort) }}</th>
+                <th scope="col" class="d-none d-md-table-cell">Art</th>
+                <th scope="col" class="text-end">{{ _self.column('Alter', 'age', sort) }}</th>
+                <th scope="col" class="text-end d-none d-md-table-cell">{{ _self.column('Größe', 'size', sort) }}</th>
+                <th scope="col" class="text-end">Anfragen<br>{{ _self.column('7 Tage', 'week', sort) }}</th>
+                <th scope="col" class="text-end d-none d-md-table-cell">Anfragen<br>{{ _self.column('30 Tage', 'month', sort) }}</th>
+                <th scope="col">{{ _self.column('Status', 'status', sort) }}</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for area in areas %}
+                <tr>
+                    <th scope="row" class="text-break">
+                        {{ area.name }}
+                        {# Auf dem Telefon ersetzt diese Zeile die ausgeblendeten Spalten. #}
+                        <div class="small fw-normal text-body-secondary d-md-none">
+                            {{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}, {{ _self.size(area.size) }}, {{ _self.number(area.month) }} in 30 Tagen
+                        </div>
+                    </th>
+                    <td class="d-none d-md-table-cell">{{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}</td>
+                    <td class="text-end text-nowrap" title="{{ area.version }}">
+                        {{ _self.age(area.days) }}
+                        <div class="small text-body-secondary">{{ area.date ? area.date|date('d.m.y', 'UTC') : area.version }}</div>
+                    </td>
+                    <td class="text-end text-nowrap d-none d-md-table-cell">{{ _self.size(area.size) }}</td>
+                    <td class="text-end">{{ _self.number(area.week) }}</td>
+                    <td class="text-end d-none d-md-table-cell">{{ _self.number(area.month) }}</td>
+                    <td><span class="badge text-wrap text-bg-{{ statuses[area.status][1] }}">{{ statuses[area.status][0] }}</span></td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+
+    <p class="small text-body-secondary">
+        Alter: Tage seit dem Planet-Stand, aus dem das Gebiet stammt. Anfragen zählen nach UTC-Tagen einschließlich heute;
+        was app:tiles:stats-flush noch nicht übertragen hat, fehlt. Kacheln aus dem Browser-Cache kommen hier nie an.
+    </p>
+    {% if areas|filter(area => area.status in ['unindexed', 'missing', 'damaged']) is not empty %}
+        <p class="small text-body-secondary">
+            Gebiete, die nicht im Index stehen, fehlen oder beschädigt sind, werden zu OpenFreeMap umgeleitet oder in einem alten Stand ausgeliefert.
+            Einzelheiten nennt app:tiles:index, das den Index zugleich neu baut.
+        </p>
+    {% endif %}
+{% endblock %}

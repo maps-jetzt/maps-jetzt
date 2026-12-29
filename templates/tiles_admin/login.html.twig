@@ -1,0 +1,13 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% block content %}
+    <div class="narrow" data-controller="passkey"
+         data-passkey-options-url-value="{{ path('tiles_admin_login_options') }}"
+         data-passkey-result-url-value="{{ path('tiles_admin_login_check') }}">
+        <h1 class="h3">Anmelden</h1>
+        <p>Der Zugang geht nur mit einem gespeicherten Passkey.</p>
+        <button type="button" class="btn btn-primary" data-passkey-target="button" data-action="passkey#login">Mit Passkey anmelden</button>
+        <p class="text-danger mt-3" role="alert" data-passkey-target="message"></p>
+        <noscript><p class="text-danger">Passkeys brauchen JavaScript.</p></noscript>
+    </div>
+{% endblock %}
