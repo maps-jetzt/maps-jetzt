@@ -3,6 +3,7 @@
 namespace App\Service\Tiles;
 
 use Psr\Log\LoggerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -32,6 +33,8 @@ final class TileResponder
         private readonly TileIndex $index,
         private readonly UpstreamTemplate $upstream,
         private readonly LoggerInterface $logger,
+        #[Autowire('%tiles.public_url%')]
+        private readonly string $publicUrl = '',
     ) {
     }
 
@@ -107,13 +110,16 @@ final class TileResponder
     public function tileJson(Request $request): Response
     {
         $metadata = $this->index->data()['tilejson'];
+        // Das Dokument ist öffentlich cachebar, also nichts hinein, was ein einzelner Client bestimmt:
+        // der Host ist hier schon gegen TILES_HOST geprüft, der Port aus dem Host-Kopf wäre es nicht.
+        $base = '' !== $this->publicUrl ? rtrim($this->publicUrl, '/') : $request->getScheme() . '://' . $request->getHost();
 
         return new Response(json_encode([
             'tilejson' => '3.0.0',
             'name' => 'maps.jetzt',
             'attribution' => ($metadata['attribution'] ?? '') ?: self::ATTRIBUTION,
             'scheme' => 'xyz',
-            'tiles' => [$request->getSchemeAndHttpHost() . '/{z}/{x}/{y}.pbf'],
+            'tiles' => [$base . '/{z}/{x}/{y}.pbf'],
             'minzoom' => 0,
             'maxzoom' => TileIndex::MAX_ZOOM,
             'bounds' => [-180, -85.05113, 180, 85.05113],

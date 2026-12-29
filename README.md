@@ -215,7 +215,8 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TILES_HOST` | `tiles.maps.jetzt` | Host that serves tiles |
+| `TILES_HOST` | `tiles.maps.jetzt` | Host that serves tiles (compared with the request's host, without port) |
+| `TILES_PUBLIC_URL` | empty | Base of the tile URL in the TileJSON, e.g. `https://tiles.maps.jetzt`. Empty: the request's scheme and `TILES_HOST`, without port |
 | `TILES_DIR` | `var/tiles` | Archives, sidecars, index, upstream template |
 | `TILES_SOURCE` | `latest` | Planet archive (URL or path) for extraction; `latest` resolves the newest version |
 | `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
@@ -295,7 +296,9 @@ OpenFreeMap's tile URLs carry the version (`/planet/20261220_080001_pt/{z}/{x}/{
 
 ### Pointing the map style at the mirror
 
-In `assets/styles/liberty.json` the `openmaptiles` source currently reads `"url": "https://tiles.openfreemap.org/planet"`. Changing it to `"url": "https://tiles.maps.jetzt/planet"` is all it takes: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source stay with OpenFreeMap; they are not mirrored. The TileJSON builds its tile URL from the request, so behind a TLS-terminating proxy `SYMFONY_TRUSTED_PROXIES` must be set, otherwise the URL says `http`.
+In `assets/styles/liberty.json` the `openmaptiles` source currently reads `"url": "https://tiles.openfreemap.org/planet"`. Changing it to `"url": "https://tiles.maps.jetzt/planet"` is all it takes: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source stay with OpenFreeMap; they are not mirrored. The tile URL in the TileJSON is `TILES_PUBLIC_URL` if that is set. Otherwise it is the request's scheme plus `TILES_HOST`, never the port from the `Host` header: the document is publicly cacheable for an hour, and a port chosen by one client must not end up in what a shared cache hands to everyone else. Set `TILES_PUBLIC_URL` when the mirror is reached on a non-standard port (local trial: `TILES_PUBLIC_URL=http://127.0.0.1:8130`) or behind a TLS-terminating proxy; without it the proxy case needs `SYMFONY_TRUSTED_PROXIES`, otherwise the URL says `http`.
+
+The proxy must pass the original `Host` header on, because tiles are only served when the request's host equals `TILES_HOST`. A proxy that rewrites `Host` and sends `X-Forwarded-Host` instead gets a `404` unless `SYMFONY_TRUSTED_HEADERS` includes `x-forwarded-host` (it is not among Symfony's defaults).
 
 ### Deployment and performance
 

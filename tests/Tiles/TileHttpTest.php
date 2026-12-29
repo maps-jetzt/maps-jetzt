@@ -27,7 +27,7 @@ class TileHttpTest extends WebTestCase
     protected function setUp(): void
     {
         $this->dir = TileFixtures::tempDir();
-        TileFixtures::setEnv(['TILES_DIR' => $this->dir, 'TILES_HOST' => self::HOST]);
+        TileFixtures::setEnv(['TILES_DIR' => $this->dir, 'TILES_HOST' => self::HOST, 'TILES_PUBLIC_URL' => '']);
 
         TileFixtures::copyTo($this->dir);
         new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
@@ -314,6 +314,26 @@ class TileHttpTest extends WebTestCase
         self::assertSame('water', $tileJson['vector_layers'][0]['id']);
         // Aus den Metadaten des Archivs, nicht der eingebaute Ersatztext (der nennt OpenFreeMap).
         self::assertSame('<a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a>', $tileJson['attribution']);
+    }
+
+    /**
+     * Das TileJSON darf eine Stunde in fremden Caches liegen. Was ein einzelner Client im
+     * Host-Kopf mitschickt, hat darin nichts verloren – sonst bekämen alle seine Kachel-URL.
+     */
+    public function testTileJsonDoesNotEchoThePortOfTheHostHeader(): void
+    {
+        $this->client->request('GET', '/planet', server: ['HTTP_HOST' => self::HOST . ':4444']);
+
+        self::assertSame(200, $this->client->getResponse()->getStatusCode());
+        self::assertSame(['http://tiles.maps.jetzt/{z}/{x}/{y}.pbf'], json_decode($this->client->getResponse()->getContent(), true)['tiles']);
+    }
+
+    public function testTileJsonUsesTheConfiguredPublicUrl(): void
+    {
+        TileFixtures::setEnv(['TILES_PUBLIC_URL' => 'https://kacheln.example.org:8443/']);
+        $this->client->request('GET', '/planet');
+
+        self::assertSame(['https://kacheln.example.org:8443/{z}/{x}/{y}.pbf'], json_decode($this->client->getResponse()->getContent(), true)['tiles']);
     }
 
     public function testTileJsonWorksWithoutIndex(): void
