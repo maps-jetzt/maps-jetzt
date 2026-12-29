@@ -100,6 +100,24 @@ class TileIndexTest extends TestCase
         self::assertFileExists($this->dir . '/' . TileIndex::FILE);
     }
 
+    /**
+     * Der Index ist PHP-Code, den jede Kachelanfrage einbindet. Konsole und Tests laufen im
+     * Debug-Modus mit umask(0): ohne festes Recht wäre er dann für alle schreibbar.
+     */
+    public function testIndexFileIsNeverWorldWritable(): void
+    {
+        $umask = umask(0);
+
+        try {
+            $this->builder->rebuild();
+        } finally {
+            umask($umask);
+        }
+
+        clearstatcache();
+        self::assertSame('644', decoct(fileperms($this->dir . '/' . TileIndex::FILE) & 0777));
+    }
+
     public function testLowZoomsComeFromTheBaseArchiveOnly(): void
     {
         TileFixtures::copyTo($this->dir);

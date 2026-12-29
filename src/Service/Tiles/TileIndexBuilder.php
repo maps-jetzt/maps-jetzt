@@ -128,7 +128,8 @@ final class TileIndexBuilder
     {
         $temporary = $file . '.' . bin2hex(random_bytes(4)) . '.tmp';
 
-        if (false === @file_put_contents($temporary, $content) || !@rename($temporary, $file)) {
+        // Festes Recht statt umask: im Debug-Modus setzt Symfony die auf 0, und der Index ist PHP-Code.
+        if (false === @file_put_contents($temporary, $content) || !@chmod($temporary, 0644) || !@rename($temporary, $file)) {
             @unlink($temporary);
 
             throw new \RuntimeException('Cannot write: ' . $file);

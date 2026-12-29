@@ -206,7 +206,7 @@ Which archive answers:
 - Zoom levels up to the base archive's maximum (z7) come from the base archive only.
 - Above that, every area whose bounding box touches the tile is a candidate, newest source version first. If the first candidate does not have the tile, the next one is asked (city areas overlap larger ones).
 - A tile that is missing in the middle of an area cut by `--bbox` does not exist in the planet either, so the answer is `204` (an empty tile for MapLibre and OpenLayers) instead of a redirect that would only miss again. This is never assumed for areas cut by `--region` (tiles outside the polygon are missing on purpose) or for the outermost row and column of an area; those fall through to the next candidate and finally to the redirect.
-- A damaged or missing archive is logged and skipped; the visitor gets the next candidate or the redirect, never a 500.
+- A damaged or missing archive is logged and skipped; the visitor gets the next candidate or the redirect, never a 500. The same happens to the few requests that are in flight while `app:tiles:extract` replaces an archive (with APCu the directories of the old file are never combined with the bytes of the new one). A damaged `_index.php` is logged and treated like a missing one: everything is redirected until `app:tiles:index` has run.
 - Misses are redirected, never proxied through PHP: a proxied miss blocks a worker for 60–80 ms and stalls the local tiles behind it.
 
 The content type is `application/vnd.mapbox-vector-tile`: it is the registered type for vector tiles and the one OpenFreeMap sends, so local and redirected tiles look the same to clients and caches. (The heatmap overlay tiles keep `application/x-protobuf`.)
@@ -245,7 +245,7 @@ A sidecar looks like this:
 }
 ```
 
-`kind` is `base` for the world-wide low-zoom archive or `area`; `region` is `true` when the area was cut along a polygon. An archive without sidecar is still served, with bounding box and zoom range from its header.
+`kind` is `base` for the world-wide low-zoom archive or `area`; `region` is `true` when the area was cut along a polygon. An archive without sidecar is still served, with bounding box and zoom range from its header; the same fallback applies, with a warning, when the sidecar's `bbox` is not four numbers in the order minLon, minLat, maxLon, maxLat. `app:tiles:index` leaves out archives that are unreadable, truncated or not gzip-compressed vector tiles and names each one in a warning.
 
 ### Commands
 
