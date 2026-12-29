@@ -10,7 +10,7 @@ A geospatial web application for visualizing GPS activities, heatmaps, and gener
 - **GPX Import** -- Batch import GPX files into the database via CLI
 - **API Documentation** -- Swagger UI at `/api/doc` with full OpenAPI specs
 - **Tile Mirror** -- Vector tiles for selected areas from PMTiles archives on `tiles.maps.jetzt`, everything else redirected to OpenFreeMap
-- **Tile Admin** -- Age, size and requests per tile area on `tiles.maps.jetzt/admin`, login by passkey only
+- **Tile Admin** -- Choose cities from criticalmass.in to mirror, refresh tile areas and see their age, size and requests on `tiles.maps.jetzt/admin`, login by passkey only
 
 ## Tech Stack
 
@@ -220,7 +220,7 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 | `TILES_PUBLIC_URL` | empty | Base of the tile URL in the TileJSON, e.g. `https://tiles.maps.jetzt`. Empty: the request's scheme and `TILES_HOST`, without port |
 | `TILES_DIR` | `var/tiles` | Archives, sidecars, index, upstream template |
 | `TILES_STATS_DIR` | `var/tiles-stats` | Request log, see [Request statistics](#request-statistics). Must be writable by the PHP-FPM user |
-| `TILES_SOURCE` | `latest` | Planet archive (URL or path) for extraction; `latest` resolves the newest version |
+| `TILES_SOURCE` | `latest` | Planet archive (URL or path) for `app:tiles:extract`; `latest` resolves the newest version. The [queue](#cities-and-the-queue) ignores it |
 | `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
 | `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
 
@@ -277,13 +277,24 @@ php bin/console app:tiles:index
 # Which planet version would "latest" use? (cron, daily: the admin area shows the result)
 php bin/console app:tiles:latest
 
+# Fetch the cities from criticalmass.in, as the button in the admin area does
+php bin/console app:tiles:cities
+
+# Work off the queue of requested areas (cron, every minute; -v shows the progress of go-pmtiles)
+php bin/console app:tiles:work
+
+# Look up the newest planet version and queue all outdated areas (cron, daily, optional)
+php bin/console app:tiles:refresh
+
 # One-time link to register a passkey for the admin area
 php bin/console app:tiles:admin-link
 ```
 
 `app:tiles:extract` runs `pmtiles extract`, which fetches only the needed byte ranges of the planet archive. The result is written next to the current archive, checked (header, every directory, tile count, file length) and only then renamed into place, followed by the sidecar and the index. If the download fails or the result is incomplete, the previous archive stays untouched. Slugs must match `[a-z0-9-]+`.
 
-A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles keeps running; stop it as well.
+A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles ends at its next progress output.
+
+Only one extraction runs at a time, whether it was started by hand or by the queue; a second one waits. Before and during an extraction 1 GB of disk space has to stay free (plus 1.2 times the size of the archive that is being replaced at the start), otherwise it is aborted. If go-pmtiles prints nothing for 15 minutes, it is stopped.
 
 For a round over many areas, pass `--no-index` to every extraction and build the index once at the end:
 
@@ -345,7 +356,7 @@ Measured on the development machine (macOS, PHP-FPM behind Caddy, `APP_ENV=prod`
 
 ### Admin area
 
-`https://tiles.maps.jetzt/admin` lists every area with kind, planet version and age, archive size, requests in the last 7 and 30 days and a status, plus the requests redirected to OpenFreeMap and the newest planet version. It only displays; areas are still changed on the command line. The routes exist on `TILES_HOST` only and are `404` everywhere else.
+`https://tiles.maps.jetzt/admin` lists every area with kind, planet version and age, archive size, requests in the last 7 and 30 days and a status, plus the requests redirected to OpenFreeMap and the newest planet version. Areas can be refreshed there one by one or all outdated ones together, and under "Städte" you choose which cities are mirrored. The routes exist on `TILES_HOST` only and are `404` everywhere else.
 
 | Status | Meaning |
 |---|---|
@@ -353,21 +364,72 @@ Measured on the development machine (macOS, PHP-FPM behind Caddy, `APP_ENV=prod`
 | veraltet | a newer planet version is available |
 | Stand unklar | the area has no version, or the newest one is not known yet |
 | nicht im Index | the archive is fine, but the index does not know it or still describes its predecessor: run `app:tiles:index` |
-| Archiv fehlt | the index or a sidecar names an archive that is not there |
+| Archiv fehlt | the index or a sidecar names an archive that is not there, or the archive of a chosen city is gone |
+| noch kein Archiv | the city is chosen and waits for its first extraction |
 | Archiv beschädigt | the archive is unreadable, truncated or in an unsupported format; `app:tiles:index` names the reason |
 | entfernt | only the statistics still know the area |
 
 If `TILES_DIR` is missing, not readable for the web server or has no index, for example because the volume is not mounted, a warning above the table says so. The table is then not reliable: areas that only the statistics know show up as "entfernt".
 
-The page never asks OpenFreeMap. It shows what the last successful `app:tiles:latest` (or an `app:tiles:extract` from `latest`) left in `_planet.json`, and says so when that is more than two days old. Run it daily from the crontab of the user who may write to `TILES_DIR`:
+The page never asks OpenFreeMap. It shows what the last successful `app:tiles:latest` (or an `app:tiles:extract` from `latest`) left in `_planet.json`, and says so when that is more than two days old. Run it daily from the crontab of the user who may write to `TILES_DIR` (not needed if `app:tiles:refresh` runs daily, which looks up the version as well):
 
 ```cron
 17 6 * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:latest > /dev/null
 ```
 
+#### Cities and the queue
+
+"Städte" fetches the list from `https://criticalmass.in/api/city` (743 cities in December 2026). An answer that fails, contains no usable city or lacks more than half of the known ones changes nothing; if such a loss is real, run `app:tiles:cities --force`. Cities that are gone upstream are marked, never deleted, and stay mirrored. Coordinates or population that upstream drops keep their last value. New cities carry a badge for 30 days and have their own filter.
+
+A city's area is the bounding box around a circle of 15 km, or 30 km above 500,000 inhabitants; each city can have its own radius from 5 to 100 km. For most cities criticalmass.in knows no population (567 of 743, among them Milan, Sydney and Boston); they get 15 km. Cities without coordinates, and areas that would cross the date line or 85° north or south, are refused with a reason.
+
+| Action | Effect |
+|---|---|
+| Spiegeln (choose) | the archive is requested; its name is the city's slug reduced to `[a-z0-9-]`. An existing archive with that name is taken over only if its sidecar names this city, otherwise the city gets a name with its id appended |
+| Abwählen (drop) | the archive stays and is still served, but no longer refreshed with all others |
+| Archiv löschen (delete) | only for dropped cities, one at a time, with a confirmation |
+| Change the radius | a chosen city is extracted again |
+| Aktualisieren (refresh) | requests this area |
+| Alle veralteten aktualisieren | requests every outdated area, and chosen cities whose archive is missing, damaged or failed. Dropped cities are left out |
+
+The web server only writes requests into the table `tile_job`; it neither runs go-pmtiles nor needs write access to `TILES_DIR`. `app:tiles:work` does the work, one area after the other, and ends when nothing is due. A second worker steps aside. There is one row per area, so an area cannot be queued twice.
+
+- **Failure**: the previous archive stays in service. The job is tried three times, after 10 minutes and again after an hour, then it is "gescheitert"; the overview shows the last error. Requesting it again starts over.
+- **Crash or reboot**: the next worker finds the abandoned job and repeats it. The interrupted attempt counts.
+- **Planet version**: jobs are pinned to the newest version known when they were requested, so a round has one version. If OpenFreeMap has removed it by the time a job runs, all remaining jobs of that version move to the newest one, and the worker says so. Areas finished before that show up as outdated.
+- **Areas without a city** (Germany, the world, anything cut by hand) are refreshed with name, kind, bounding box and zoom range from their sidecar. That is impossible without a sidecar, with an incomplete one, and for areas cut by `--region`, because the sidecar does not contain the polygon; the overview says so, and `app:tiles:extract` remains the way.
+- **Index**: rebuilt after the first area, then at most every ten minutes and at the end (see above for the reason).
+- If `TILES_DIR` has no index although areas were extracted before, worker and refresh stop: the volume is probably not mounted.
+
+Crontab of the user who may write to `TILES_DIR`:
+
+```cron
+# Required: work off the queue
+* * * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:work >> /path/to/tiles.log 2>&1
+# Optional: refresh everything by itself when a new planet version appears (roughly weekly)
+47 5 * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:refresh >> /path/to/tiles.log 2>&1
+# Optional: notice new cities
+27 5 * * 1 cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:cities >> /path/to/tiles.log 2>&1
+```
+
+The commands write errors to stdout, so send their output to a log file rather than to `/dev/null`; an idle worker prints nothing. Instead of the first line, a loop does the same: `while true; do php bin/console app:tiles:work; sleep 60; done`.
+
+Disk space, from extractions and dry runs with the planet of 2026-12-27:
+
+| Area | Size |
+|---|---|
+| 15 km: Bozeman / Uelzen / Jena | 4 / 9 / 13 MB |
+| 15 km: Greven / Kyoto / Paris | 17 / 27 / 63 MB |
+| 30 km: Hamburg / Munich / Berlin / Cologne | 56 / 62 / 75 / 90 MB |
+| World z0-7 | 272 MB |
+
+Expect about 20 MB for a small city and 75 MB for a large one: some 3 GB for 100 cities including the world, and by extrapolation 10 to 20 GB for all 742 with coordinates (not measured). Add the largest single archive once more, because the new one is written next to the old, and the 1 GB that must stay free. Hamburg took 9 seconds and Greven 5 on the development machine, so 100 cities take a quarter of an hour or so.
+
 #### Setup
 
-1. Create the tables `tile_admin_passkey` and `tile_admin_invitation`: `php bin/console doctrine:migrations:migrate`, or only this migration if the other tables were created by hand: `php bin/console doctrine:migrations:execute --up 'DoctrineMigrations\Version20261229180000'`. `tile_request_count` (see [Request statistics](#request-statistics)) must exist as well.
+From an empty system to mirrored cities: install [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) (`PMTILES_BINARY`), create `TILES_DIR` as the user who will run the cron jobs, readable for the web server, then follow the steps.
+
+1. Create the tables: `php bin/console doctrine:migrations:migrate`. If the other tables were created by hand, run only `Version20261229120000` (statistics), `Version20261229180000` (passkeys) and `Version20261229210000` (cities and queue), each with `php bin/console doctrine:migrations:execute --up 'DoctrineMigrations\Version...'`. The overview needs all of them, so migrate before the new code serves requests.
 2. Build the assets (`npm run build`); `/build` must be reachable on the tiles host.
 3. Create the first link on the server and open it on the device that should hold the passkey:
 
@@ -377,6 +439,9 @@ The page never asks OpenFreeMap. It shows what the last successful `app:tiles:la
 
    The link is valid once, for 15 minutes, and voids any earlier one. Only a hash of its token is stored, and the token is behind the `#`, so it does not show up in access logs. Do not send the link through channels others can read: whoever opens it first gets in.
 4. Log in and add a second passkey on another device under "Passkeys" (or with another link). The last passkey cannot be removed.
+5. On the server, cut the world map for the low zoom levels: `php bin/console app:tiles:extract world --kind=base --name=World`. This also notes the newest planet version.
+6. Set up the cron jobs: `app:tiles:work` from [Cities and the queue](#cities-and-the-queue), `app:tiles:upstream` hourly, `app:tiles:stats-flush` every five minutes, and `app:tiles:refresh` or `app:tiles:latest` daily.
+7. In the admin area open "Städte", fetch the cities, tick the ones you want and choose "Spiegeln". The overview shows how the queue gets on.
 
 There are no accounts, passwords or public registration: whoever holds one of the passkeys is the admin. A session belongs to the passkey it was started with and ends when that passkey is removed. The device has to verify its user (fingerprint, face or PIN) for every login.
 
@@ -483,6 +548,8 @@ src/
     TileRequestCount.php          # Tile requests per day, area and zoom
     TileAdminPasskey.php          # Passkey for the tile admin area
     TileAdminInvitation.php       # One-time link to register one
+    TileCity.php                  # City from criticalmass.in and whether it is mirrored
+    TileJob.php                   # Latest extraction or deletion request per area
     HeatmapPolyline.php           # Polyline in heatmap (LINESTRING, SRID 3857)
   Service/
     GooglePolylineDecoder.php     # Decodes Google Encoded Polylines
