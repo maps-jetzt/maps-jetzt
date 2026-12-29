@@ -395,13 +395,7 @@ class TileAdminCityTest extends WebTestCase
         self::assertResponseRedirects('/admin?sort=name');
         self::assertSame(['waiting', self::VERSION], [$this->queue()->find('region')['status'], $this->queue()->find('region')['version']]);
 
-        // Ist das Verzeichnis inzwischen nicht mehr eingehängt, wird nichts angefordert.
         $form = $this->client->followRedirect()->selectButton('Alle veralteten aktualisieren (1)')->form();
-        rename($this->dir . '/' . TileIndex::FILE, $this->dir . '/weg');
-        $this->client->submit($form);
-        self::assertSame(['region'], array_keys($this->queue()->all()));
-        rename($this->dir . '/weg', $this->dir . '/' . TileIndex::FILE);
-
         $this->client->submit($form);
         self::assertSame(['region', 'world'], array_keys($this->queue()->all()));
 
@@ -424,6 +418,24 @@ class TileAdminCityTest extends WebTestCase
             $this->client->request('POST', '/admin/areas/refresh', ['_token' => $token, 'area' => $slug]);
             self::assertNull($this->queue()->find($slug));
         }
+    }
+
+    /**
+     * Ohne eingehängtes Verzeichnis sehen alle gewählten Städte aus, als fehlte ihr Archiv.
+     */
+    public function testNothingIsRequestedWithoutAnIndex(): void
+    {
+        $this->import([self::entry(1, 'Hamburg', 'hamburg', 53.55, 10.0)]);
+        $this->choose([1]);
+        $this->queue()->remove('hamburg');
+        $form = $this->client->request('GET', '/admin')->selectButton('Alle veralteten aktualisieren (1)')->form();
+
+        $this->client->submit($form);
+        self::assertSame([], $this->queue()->all());
+
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
+        $this->client->submit($form);
+        self::assertSame(['hamburg'], array_keys($this->queue()->all()));
     }
 
     public function testEveryActionNeedsPostAndTheCsrfToken(): void
