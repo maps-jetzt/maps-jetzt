@@ -12,6 +12,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\UnsupportedMediaTypeHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Webauthn\Bundle\Security\Authentication\Exception\WebauthnAuthenticationFailureException;
 
@@ -38,9 +39,17 @@ class TileAdminPasskeyController extends AbstractController
         return $this->isGranted('ROLE_TILES_ADMIN') ? $this->redirectToRoute('tiles_admin_overview') : $this->render('tiles_admin/login.html.twig');
     }
 
+    /**
+     * Nur JSON: das kann ein Formular auf einer fremden Seite nicht schicken. Es käme ohne Cookie an,
+     * und die Sitzung, die hier beginnt, überschriebe eine angemeldete.
+     */
     #[Route('/login/options', name: 'login_options', methods: ['POST'])]
     public function loginOptions(Request $request): JsonResponse
     {
+        if ('json' !== $request->getContentTypeFormat()) {
+            throw new UnsupportedMediaTypeHttpException();
+        }
+
         return $this->ceremony->loginOptions($request);
     }
 

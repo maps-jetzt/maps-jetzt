@@ -9,7 +9,9 @@ framework:
     session:
         cookie_secure: true
         cookie_httponly: true
-        cookie_samesite: strict
+        # Nicht "strict": ein Link von einer anderen Seite käme sonst ohne Cookie an, und die neue Sitzung
+        # dieser Anfrage überschriebe die angemeldete. Ändernde Anfragen haben ein CSRF-Token oder eine Passkey-Aufgabe.
+        cookie_samesite: lax
 
     #esi: true
     #fragments: true

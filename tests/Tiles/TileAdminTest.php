@@ -378,7 +378,23 @@ class TileAdminTest extends WebTestCase
 
         self::assertTrue($cookie->isSecure());
         self::assertTrue($cookie->isHttpOnly());
-        self::assertSame('strict', $cookie->getSameSite());
+        // Bei "strict" beendete ein Link von einer anderen Seite die Anmeldung.
+        self::assertSame('lax', $cookie->getSameSite());
+    }
+
+    /**
+     * Auch mit "lax" kommt ein Formular von einer fremden Seite ohne Cookie an. Eine Sitzung, die es
+     * beginnt, ersetzte im Browser die angemeldete.
+     */
+    public function testAFormOnAnotherSiteCannotReplaceTheSession(): void
+    {
+        foreach (['/admin/login/options', '/admin/login', '/admin/register/options', '/admin/register', '/admin/logout', '/admin/passkeys/1/remove'] as $path) {
+            foreach (['application/x-www-form-urlencoded', 'text/plain'] as $type) {
+                $this->client->request('POST', $path, server: ['CONTENT_TYPE' => $type], content: '{}');
+                self::assertFalse($this->client->getResponse()->isSuccessful(), $path);
+                self::assertSame([], $this->client->getCookieJar()->all(), "$path mit $type");
+            }
+        }
     }
 
     /**

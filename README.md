@@ -388,7 +388,7 @@ There are no variables of its own; two existing ones and `APP_SECRET` matter:
 | `TILES_PUBLIC_URL` | The only origin passkey answers are accepted from, and the start of the link. Empty: `https://` plus `TILES_HOST`. If set, its host must be `TILES_HOST` |
 | `APP_SECRET` | Must not be empty: the login throttling needs it |
 
-HTTPS is required: browsers offer passkeys only in a secure context, and the session cookie is always `Secure` (and `HttpOnly`, `SameSite=Strict`). Behind a TLS-terminating proxy set `SYMFONY_TRUSTED_PROXIES`; otherwise all visitors share the proxy's IP address, and with it the limit for login attempts (5 per minute for a passkey and address, 25 per address).
+HTTPS is required: browsers offer passkeys only in a secure context, and the session cookie is always `Secure` (and `HttpOnly`, `SameSite=Lax`). Behind a TLS-terminating proxy set `SYMFONY_TRUSTED_PROXIES`; otherwise all visitors share the proxy's IP address, and with it the limit for login attempts (5 per minute for a passkey and address, 25 per address).
 
 `localhost` counts as secure without HTTPS, an IP address does not work as relying party ID. For local development (Chrome and Firefox; Safari refuses `Secure` cookies over http):
 
