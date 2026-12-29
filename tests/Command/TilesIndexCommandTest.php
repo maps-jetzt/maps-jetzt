@@ -15,13 +15,13 @@ class TilesIndexCommandTest extends KernelTestCase
     protected function setUp(): void
     {
         $this->dir = TileFixtures::tempDir();
-        $_SERVER['TILES_DIR'] = $this->dir;
+        TileFixtures::setEnv(['TILES_DIR' => $this->dir]);
     }
 
     protected function tearDown(): void
     {
         parent::tearDown();
-        unset($_SERVER['TILES_DIR']);
+        TileFixtures::restoreEnv();
         TileFixtures::removeDir($this->dir);
     }
 

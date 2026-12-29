@@ -6,10 +6,12 @@ use App\Service\Tiles\PmtilesReader;
 use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
 use App\Service\Tiles\UpstreamTemplate;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\AbstractLogger;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\KernelEvents;
 
 /**
  * Der Kachel-Spiegel von außen: ohne Datenbank, ohne Netz, auf den Testarchiven.
@@ -25,7 +27,7 @@ class TileHttpTest extends WebTestCase
     protected function setUp(): void
     {
         $this->dir = TileFixtures::tempDir();
-        $_SERVER['TILES_DIR'] = $this->dir;
+        TileFixtures::setEnv(['TILES_DIR' => $this->dir, 'TILES_HOST' => self::HOST]);
 
         TileFixtures::copyTo($this->dir);
         new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
@@ -36,7 +38,7 @@ class TileHttpTest extends WebTestCase
     protected function tearDown(): void
     {
         parent::tearDown();
-        unset($_SERVER['TILES_DIR']);
+        TileFixtures::restoreEnv();
         TileFixtures::removeDir($this->dir);
     }
 
@@ -52,6 +54,11 @@ class TileHttpTest extends WebTestCase
         self::assertSame('max-age=86400, public', $response->headers->get('Cache-Control'));
         self::assertMatchesRegularExpression('/^"[a-f0-9]{10}-[a-f0-9]+-[a-f0-9]+-gz"$/', $response->headers->get('ETag'));
         self::assertSame((string) \strlen($response->getContent()), $response->headers->get('Content-Length'));
+
+        // Der ETag nennt Archiv, Offset und Länge – zwei Kacheln desselben Archivs teilen sich nie einen.
+        [$offset, $length] = new PmtilesReader($this->dir . '/city.pmtiles')->findTile(...TileFixtures::TILE_IN_BOTH);
+        self::assertSame(\sprintf('"%s-%x-%x-gz"', new TileIndex($this->dir)->data()['areas'][0]['etag'], $offset, $length), $response->headers->get('ETag'));
+        self::assertNotSame($response->headers->get('ETag'), $this->tile([14, 8648, 5295], ['HTTP_ACCEPT_ENCODING' => 'gzip'])->headers->get('ETag'));
 
         // Byte für Byte, was im Archiv des neueren Gebiets liegt.
         self::assertSame(new PmtilesReader($this->dir . '/city.pmtiles')->getTile(...TileFixtures::TILE_IN_BOTH), $response->getContent());
@@ -148,6 +155,23 @@ class TileHttpTest extends WebTestCase
     }
 
     /**
+     * Dieselbe Lücke, aber das Gebiet ist entlang eines Polygons ausgeschnitten: dort
+     * fehlen Kacheln mit Absicht, "leer" wäre eine falsche Auskunft für einen ganzen Tag.
+     */
+    public function testAbsentTileInsideAPolygonAreaIsRedirectedNotEmpty(): void
+    {
+        $sidecar = $this->dir . '/region.json';
+        file_put_contents($sidecar, json_encode(['region' => true] + json_decode(file_get_contents($sidecar), true)));
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
+        $this->storeTemplate();
+
+        $response = $this->tile(TileFixtures::TILE_REGION_HOLE);
+
+        self::assertSame(302, $response->getStatusCode());
+        self::assertSame('max-age=300, public', $response->headers->get('Cache-Control'));
+    }
+
+    /**
      * In der äußersten Reihe eines Gebiets ist nicht sicher, dass die Kachel
      * zum Ausschnitt gehörte – dort lieber umleiten als eine Lücke behaupten.
      */
@@ -215,18 +239,23 @@ class TileHttpTest extends WebTestCase
         self::assertSame(302, $this->tile([3, 4, 2])->getStatusCode());
     }
 
-    public function testBrokenIndexFileDoesNotBreakRequests(): void
+    public static function tilePathAndTileJson(): array
+    {
+        return [['/14/8647/5294.pbf', 302], ['/planet', 200]];
+    }
+
+    #[DataProvider('tilePathAndTileJson')]
+    public function testBrokenIndexFileDoesNotBreakRequests(string $path, int $status): void
     {
         file_put_contents($this->dir . '/' . TileIndex::FILE, '<?php return array ( "format" => 1, "areas" => array ( 0 => array ( "slug" =>');
         $this->storeTemplate();
         $logger = $this->collectLogs();
 
-        self::assertSame(302, $this->tile(TileFixtures::TILE_IN_BOTH)->getStatusCode());
+        $this->client->request('GET', $path);
+
+        self::assertSame($status, $this->client->getResponse()->getStatusCode());
         self::assertCount(1, $logger->records);
         self::assertStringContainsString('app:tiles:index', $logger->records[0][1]);
-
-        $this->client->request('GET', '/planet');
-        self::assertSame(200, $this->client->getResponse()->getStatusCode());
     }
 
     public function testDamagedArchiveIsLoggedAndTheNextCandidateAnswers(): void
@@ -283,7 +312,8 @@ class TileHttpTest extends WebTestCase
         self::assertSame(['http://tiles.maps.jetzt/{z}/{x}/{y}.pbf'], $tileJson['tiles']);
         self::assertSame([0, 14], [$tileJson['minzoom'], $tileJson['maxzoom']]);
         self::assertSame('water', $tileJson['vector_layers'][0]['id']);
-        self::assertStringContainsString('OpenStreetMap', $tileJson['attribution']);
+        // Aus den Metadaten des Archivs, nicht der eingebaute Ersatztext (der nennt OpenFreeMap).
+        self::assertSame('<a href="https://www.openstreetmap.org/copyright">&copy; OpenStreetMap contributors</a>', $tileJson['attribution']);
     }
 
     public function testTileJsonWorksWithoutIndex(): void
@@ -324,6 +354,28 @@ class TileHttpTest extends WebTestCase
     }
 
     /**
+     * Die gemessene Abkürzung: nach einer Kachel laufen die Aufräum-Listener von Router,
+     * Locale und Encore nicht (sie bauten sonst je Anfrage Router und HTTP-Client zusammen).
+     */
+    public function testTileRequestsSkipTheRemainingFinishRequestListeners(): void
+    {
+        $calls = $this->countFinishRequestListenerCalls();
+
+        self::assertSame(200, $this->tile(TileFixtures::TILE_IN_BOTH)->getStatusCode());
+        self::assertSame(0, $calls->count);
+    }
+
+    public function testOtherRequestsOnTheTilesHostKeepTheirFinishRequestListeners(): void
+    {
+        $calls = $this->countFinishRequestListenerCalls();
+
+        $this->client->request('GET', '/14/8647/5294.png');
+
+        self::assertSame(404, $this->client->getResponse()->getStatusCode());
+        self::assertGreaterThan(0, $calls->count);
+    }
+
+    /**
      * Der Listener greift nur seine beiden Pfade; alles andere auf dem
      * Kachel-Host verhält sich wie auf der Hauptseite.
      */
@@ -355,6 +407,20 @@ class TileHttpTest extends WebTestCase
         $this->client->request('GET', \sprintf('/%d/%d/%d.pbf', ...$tile), server: $server);
 
         return $this->client->getResponse();
+    }
+
+    /**
+     * Hängt für die nächste Anfrage einen Listener mit gewöhnlicher Priorität an kernel.finish_request.
+     */
+    private function countFinishRequestListenerCalls(): \stdClass
+    {
+        $calls = new \stdClass();
+        $calls->count = 0;
+        static::getContainer()->get('event_dispatcher')->addListener(KernelEvents::FINISH_REQUEST, static function () use ($calls): void {
+            ++$calls->count;
+        });
+
+        return $calls;
     }
 
     private function storeTemplate(): void

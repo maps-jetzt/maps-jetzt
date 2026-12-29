@@ -49,6 +49,9 @@ final class TileFixtures
     /** Weit weg von allen Gebieten. */
     public const array TILE_OUTSIDE = [14, 8800, 5373];
 
+    /** @var array<string, array{0: string|null, 1: string|null}> */
+    private static array $savedEnv = [];
+
     /**
      * Unkomprimierter Inhalt einer Kachel: lesbarer Kopf plus Füllung, damit die
      * Längen im Verzeichnis auch Zwei-Byte-Varints brauchen.
@@ -112,6 +115,40 @@ final class TileFixtures
             copy(self::DIR . "/$slug.pmtiles", "$dir/$slug.pmtiles");
             copy(self::DIR . "/$slug.json", "$dir/$slug.json");
         }
+    }
+
+    /**
+     * Umgebungsvariablen für den Testkernel, bis restoreEnv(). In $_ENV und $_SERVER: Symfony
+     * fragt $_ENV zuerst, und dort steht, was .env oder die echte Umgebung vorgeben. Ein dort
+     * eingetragenes TILES_DIR oder TILES_HOST darf die Tests weder umlenken noch ihr Ziel werden.
+     *
+     * @param array<string, string> $values
+     */
+    public static function setEnv(array $values): void
+    {
+        foreach ($values as $name => $value) {
+            self::$savedEnv[$name] ??= [$_ENV[$name] ?? null, $_SERVER[$name] ?? null];
+            $_ENV[$name] = $_SERVER[$name] = $value;
+        }
+    }
+
+    public static function restoreEnv(): void
+    {
+        foreach (self::$savedEnv as $name => [$env, $server]) {
+            if (null === $env) {
+                unset($_ENV[$name]);
+            } else {
+                $_ENV[$name] = $env;
+            }
+
+            if (null === $server) {
+                unset($_SERVER[$name]);
+            } else {
+                $_SERVER[$name] = $server;
+            }
+        }
+
+        self::$savedEnv = [];
     }
 
     public static function tempDir(): string
