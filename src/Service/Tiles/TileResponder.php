@@ -18,6 +18,12 @@ use Symfony\Component\HttpFoundation\Response;
 final class TileResponder
 {
     /**
+     * Attribut der Anfrage für die Statistik: [Gebiet oder TileRequestLog::UPSTREAM, Zoomstufe].
+     * Fehlt es, wird die Anfrage nicht gezählt.
+     */
+    public const string COUNT_AS = '_tile_count_as';
+
+    /**
      * Die URLs tragen keinen Stand, Archive werden höchstens wöchentlich ersetzt:
      * ein Tag ohne Rückfrage, danach genügt dank ETag meist ein 304.
      */
@@ -50,6 +56,8 @@ final class TileResponder
             try {
                 $reader = new PmtilesReader($this->index->archivePath($area['slug']));
                 $location = $reader->findTile($z, $x, $y);
+                // Gilt für 200, 304 und 204. Kommt doch noch ein anderes Archiv oder die Umleitung dran, überschreibt die das.
+                $request->attributes->set(self::COUNT_AS, [$area['slug'], $z]);
 
                 if (null === $location) {
                     if ($area['exact'] && self::isInside($area['range'], $z, $x, $y)) {
@@ -94,6 +102,8 @@ final class TileResponder
             }
         }
 
+        // Auch wenn gleich ein 404 folgt, weil die Vorlage veraltet ist: gefragt war eine Kachel, die hier fehlt.
+        $request->attributes->set(self::COUNT_AS, [TileRequestLog::UPSTREAM, $z]);
         $url = $this->upstream->tileUrl($z, $x, $y);
 
         if (null === $url) {
