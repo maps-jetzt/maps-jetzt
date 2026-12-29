@@ -10,6 +10,7 @@ A geospatial web application for visualizing GPS activities, heatmaps, and gener
 - **GPX Import** -- Batch import GPX files into the database via CLI
 - **API Documentation** -- Swagger UI at `/api/doc` with full OpenAPI specs
 - **Tile Mirror** -- Vector tiles for selected areas from PMTiles archives on `tiles.maps.jetzt`, everything else redirected to OpenFreeMap
+- **Tile Admin** -- Age, size and requests per tile area on `tiles.maps.jetzt/admin`, login by passkey only
 
 ## Tech Stack
 
@@ -223,7 +224,7 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 | `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
 | `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
 
-`TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table) and `_upstream.json` (redirect target). Put it outside the release directory if deployments replace `var/`. Only the deploy user should be able to write there: `_index.php` is PHP code that every tile request includes.
+`TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table), `_upstream.json` (redirect target) and `_planet.json` (newest planet version at the last lookup). Put it outside the release directory if deployments replace `var/`. Only the deploy user should be able to write there: `_index.php` is PHP code that every tile request includes.
 
 A sidecar looks like this:
 
@@ -273,8 +274,11 @@ php bin/console app:tiles:stats
 # Rebuild the index after copying or deleting archives by hand, or after a round with --no-index
 php bin/console app:tiles:index
 
-# Which planet version would "latest" use?
+# Which planet version would "latest" use? (cron, daily: the admin area shows the result)
 php bin/console app:tiles:latest
+
+# One-time link to register a passkey for the admin area
+php bin/console app:tiles:admin-link
 ```
 
 `app:tiles:extract` runs `pmtiles extract`, which fetches only the needed byte ranges of the planet archive. The result is written next to the current archive, checked (header, every directory, tile count, file length) and only then renamed into place, followed by the sidecar and the index. If the download fails or the result is incomplete, the previous archive stays untouched. Slugs must match `[a-z0-9-]+`.
@@ -339,6 +343,65 @@ How it behaves when something goes wrong:
 
 Measured on the development machine (macOS, PHP-FPM behind Caddy, `APP_ENV=prod`, with and without counting alternating request by request, 45 KB tile): with all settings from the next section the client waits 918 µs without and 917 µs with counting (median of 4000 pairs), without them 1532 and 1538 µs. The PHP worker is busy about 0.1 ms longer after the response, almost all of it for opening and closing the file. Linux was not measured. A request writes 15 to 25 bytes, about 220 KB per 10,000 requests; the database sees one small transaction per flush.
 
+### Admin area
+
+`https://tiles.maps.jetzt/admin` lists every area with kind, planet version and age, archive size, requests in the last 7 and 30 days and a status, plus the requests redirected to OpenFreeMap and the newest planet version. It only displays; areas are still changed on the command line. The routes exist on `TILES_HOST` only and are `404` everywhere else.
+
+| Status | Meaning |
+|---|---|
+| aktuell | cut from the newest known planet version |
+| veraltet | a newer planet version is available |
+| Stand unklar | the area has no version, or the newest one is not known yet |
+| nicht im Index | the archive is fine, but the index does not know it or still describes its predecessor: run `app:tiles:index` |
+| Archiv fehlt | the index or a sidecar names an archive that is not there |
+| Archiv beschädigt | the archive is unreadable, truncated or in an unsupported format; `app:tiles:index` names the reason |
+| entfernt | only the statistics still know the area |
+
+The page never asks OpenFreeMap. It shows what the last successful `app:tiles:latest` (or an `app:tiles:extract` from `latest`) left in `_planet.json`, and says so when that is more than two days old. Run it daily from the crontab of the user who may write to `TILES_DIR`:
+
+```cron
+17 6 * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:latest > /dev/null
+```
+
+#### Setup
+
+1. Create the tables `tile_admin_passkey` and `tile_admin_invitation`: `php bin/console doctrine:migrations:migrate`, or only this migration if the other tables were created by hand: `php bin/console doctrine:migrations:execute --up 'DoctrineMigrations\Version20261229180000'`. `tile_request_count` (see [Request statistics](#request-statistics)) must exist as well.
+2. Build the assets (`npm run build`); `/build` must be reachable on the tiles host.
+3. Create the first link on the server and open it on the device that should hold the passkey:
+
+   ```bash
+   php bin/console app:tiles:admin-link
+   ```
+
+   The link is valid once, for 15 minutes, and voids any earlier one. Only a hash of its token is stored, and the token is behind the `#`, so it does not show up in access logs. Do not send the link through channels others can read: whoever opens it first gets in.
+4. Log in and add a second passkey on another device under "Passkeys" (or with another link). The last passkey cannot be removed.
+
+There are no accounts, passwords or public registration: whoever holds one of the passkeys is the admin. A session belongs to the passkey it was started with and ends when that passkey is removed. The device has to verify its user (fingerprint, face or PIN) for every login.
+
+#### Configuration and HTTPS
+
+There are no variables of its own; two existing ones and `APP_SECRET` matter:
+
+| Variable | Meaning here |
+|---|---|
+| `TILES_HOST` | Host of the admin area and relying party ID of the passkeys. **Changing it invalidates all passkeys.** |
+| `TILES_PUBLIC_URL` | The only origin passkey answers are accepted from, and the start of the link. Empty: `https://` plus `TILES_HOST`. If set, its host must be `TILES_HOST` |
+| `APP_SECRET` | Must not be empty: the login throttling needs it |
+
+HTTPS is required: browsers offer passkeys only in a secure context, and the session cookie is always `Secure` (and `HttpOnly`, `SameSite=Strict`). Behind a TLS-terminating proxy set `SYMFONY_TRUSTED_PROXIES`; otherwise all visitors share the proxy's IP address, and with it the limit for login attempts (5 per minute for a passkey and address, 25 per address).
+
+`localhost` counts as secure without HTTPS, an IP address does not work as relying party ID. For local development (Chrome and Firefox; Safari refuses `Secure` cookies over http):
+
+```bash
+TILES_HOST=localhost TILES_PUBLIC_URL=http://localhost:8130 php -d variables_order=EGPCS -S localhost:8130 -t public
+```
+
+Pass the same variables to `app:tiles:admin-link`, or put them into `.env.local`.
+
+#### All passkeys lost
+
+Run `app:tiles:admin-link` on the server, register a new passkey with the link, log in and remove the lost ones. If a device was stolen, remove its passkey first thing; to lock everybody out at once, run `php bin/console dbal:run-sql 'DELETE FROM tile_admin_passkey'` before creating the link. All sessions end with that, too.
+
 ### Pointing the map style at the mirror
 
 In `assets/styles/liberty.json` the `openmaptiles` source currently reads `"url": "https://tiles.openfreemap.org/planet"`. Changing it to `"url": "https://tiles.maps.jetzt/planet"` is all it takes: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source stay with OpenFreeMap; they are not mirrored. The tile URL in the TileJSON is `TILES_PUBLIC_URL` if that is set. Otherwise it is the request's scheme plus `TILES_HOST`, never the port from the `Host` header: the document is publicly cacheable for an hour, and a port chosen by one client must not end up in what a shared cache hands to everyone else. Set `TILES_PUBLIC_URL` when the mirror is reached on a non-standard port (local trial: `TILES_PUBLIC_URL=http://127.0.0.1:8130`) or behind a TLS-terminating proxy; without it the proxy case needs `SYMFONY_TRUSTED_PROXIES`, otherwise the URL says `http`.
@@ -393,13 +456,14 @@ apc.shm_size=128M
 - **APCu** is optional; the code uses it when it is loaded. Without it every request decodes the archive's directory again, which costs about 0.1 ms for a city and 0.5 ms for an archive with leaf directories (318,000 tiles, the bounding box of Germany). With it the decoded directories live in shared memory as packed strings, 24 bytes per tile entry: about 9 MB for an archive with 318,000 tiles. The default `apc.shm_size=32M` holds Germany plus a few cities; the 128M above leaves room for more. A full cache makes requests slower, not wrong. The redirect template is kept in APCu as well, for one minute: reading and decoding `_upstream.json` on every miss cost 19 µs of a redirect's 215 µs (all settings on, compared request by request over 4000 pairs). After `app:tiles:upstream` the web processes therefore keep redirecting to the previous template for up to a minute.
 - **`opcache.validate_timestamps=0`** is *not* recommended here: no measurable gain, and the index is a PHP file that the console rewrites. With the default (`validate_timestamps=1`, `revalidate_freq=2`) FPM picks up a new index within two seconds. If timestamps are switched off anyway, reload PHP-FPM after every `app:tiles:extract` and `app:tiles:index`.
 - With preloading, PHP-FPM has to be restarted on every deployment (as always with `opcache.preload`).
-- Also measured and dropped because they did not pay off: stopping `kernel.response` for tile requests (0.02 ms, and tile responses would skip every other response listener), stopping `kernel.terminate` (nothing), and moving the listener in front of Symfony's `DebugHandlersListener` (nothing).
+- The admin area brought the security and WebAuthn bundles, whose listeners on `kernel.response` would run for every tile (19 more files loaded). `kernel.response` is therefore stopped for tile requests as well: a listener that should see tile responses needs a priority above 16384. CPU instructions per request with and without the admin area (PHP-FPM, `APP_ENV=prod`, 195 KB tile, average of 600 requests): 6.47 against 6.66 million without the settings above, 2.79 against 2.83 million with all of them.
+- Also measured and dropped because they did not pay off: stopping `kernel.terminate` (nothing), and moving the listener in front of Symfony's `DebugHandlersListener` (nothing).
 - `TILES_HOST` is read at runtime; changing it needs no cache clear.
 - Set `TILES_HOST`, `TILES_DIR` and `TILES_STATS_DIR` explicitly, e.g. in `.env.local` before `composer dump-env prod`, even if the values equal the defaults. A variable that is not in the environment is resolved through Symfony's env loaders on every request and only then falls back to the default from `services.yaml`: measured 4–5 µs per request for the first two together (210 against 215 µs for a redirect, all settings on).
 
 ### Tests
 
-The tile tests need neither a database server nor network (the statistics tests use an SQLite file, so `pdo_sqlite` must be loaded): `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
+The tile tests need neither a database server nor network (the statistics and admin tests use an SQLite file, so `pdo_sqlite` must be loaded): `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The admin tests go through registration and login with a passkey in software (`tests/Tiles/SoftwareAuthenticator.php`). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
 
 ## Project Structure
 
@@ -415,6 +479,8 @@ src/
     Activity.php                  # GPS track (LINESTRING, SRID 4326)
     Heatmap.php                   # Heatmap container
     TileRequestCount.php          # Tile requests per day, area and zoom
+    TileAdminPasskey.php          # Passkey for the tile admin area
+    TileAdminInvitation.php       # One-time link to register one
     HeatmapPolyline.php           # Polyline in heatmap (LINESTRING, SRID 3857)
   Service/
     GooglePolylineDecoder.php     # Decodes Google Encoded Polylines
