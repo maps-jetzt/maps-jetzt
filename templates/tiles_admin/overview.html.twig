@@ -1,5 +1,7 @@
 {% extends 'tiles_admin/base.html.twig' %}
 
+{% import 'tiles_admin/_macros.html.twig' as format %}
+
 {% block title %}Gebiete – {{ parent() }}{% endblock %}
 
 {% set statuses = {
@@ -8,12 +10,11 @@
     unknown: ['Stand unklar', 'secondary'],
     unindexed: ['nicht im Index', 'danger'],
     missing: ['Archiv fehlt', 'danger'],
+    pending: ['noch kein Archiv', 'secondary'],
     damaged: ['Archiv beschädigt', 'danger'],
     removed: ['entfernt', 'secondary'],
 } %}
 
-{% macro number(value) %}{{ value|number_format(0, ',', '.') }}{% endmacro %}
-{% macro size(bytes) %}{{ bytes is null ? '–' : bytes < 1048576 ? (bytes / 1024)|number_format(0, ',', '.') ~ ' KB' : (bytes / 1048576)|number_format(bytes < 10485760 ? 1 : 0, ',', '.') ~ ' MB' }}{% endmacro %}
 {% macro age(days) %}{{ days is null ? '–' : days <= 0 ? 'heute' : days == 1 ? '1 Tag' : days ~ ' Tage' }}{% endmacro %}
 {% macro column(label, key, sort) %}<a href="{{ path('tiles_admin_overview', {sort: key}) }}" {% if key == sort %}aria-current="true"{% endif %}>{{ label }}</a>{% if key == sort %}&nbsp;↓{% endif %}{% endmacro %}
 
@@ -29,6 +30,10 @@
             {% endif %}
             Zurzeit wird keine Kachel von hier ausgeliefert, und die Angaben zu Planet-Stand, Größe und Status sind nicht verlässlich.
         </div>
+    {% endif %}
+
+    {% if idle %}
+        <div class="alert alert-warning" role="alert">Aufträge warten seit über einer Viertelstunde. Läuft app:tiles:work im Cron?</div>
     {% endif %}
 
     <div class="row g-3 mb-3">
@@ -50,9 +55,9 @@
         <div class="col-md-6">
             <div class="card h-100"><div class="card-body">
                 <h2 class="h6 text-body-secondary">Zu OpenFreeMap umgeleitet</h2>
-                <div class="h4 mb-1">{{ _self.number(redirected.week) }} <small class="text-body-secondary">in 7 Tagen</small></div>
+                <div class="h4 mb-1">{{ format.number(redirected.week) }} <small class="text-body-secondary">in 7 Tagen</small></div>
                 <div class="small text-body-secondary">
-                    {{ _self.number(redirected.month) }} in 30 Tagen{% if total.month > 0 %}, {{ (redirected.month / total.month * 100)|number_format(0, ',', '.') }} % aller Anfragen{% endif %}
+                    {{ format.number(redirected.month) }} in 30 Tagen{% if total.month > 0 %}, {{ (redirected.month / total.month * 100)|number_format(0, ',', '.') }} % aller Anfragen{% endif %}
                 </div>
             </div></div>
         </div>
@@ -61,8 +66,12 @@
     {% if areas is empty and unusable %}
         <p>Kein Gebiet bekannt.</p>
     {% elseif areas is empty %}
-        <p>Es gibt noch keine Gebiete. Das erste schneidet app:tiles:extract aus.</p>
+        <p>Es gibt noch keine Gebiete. Wähle <a href="{{ path('tiles_admin_cities') }}">Städte</a> aus oder schneide eines mit app:tiles:extract aus.</p>
     {% else %}
+        <form method="post" action="{{ path('tiles_admin_areas_refresh_outdated', {sort: sort}) }}" class="mb-3">
+            <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_areas') }}">
+            <button type="submit" class="btn btn-primary" {{ due and not unusable ? '' : 'disabled' }}>Alle veralteten aktualisieren ({{ due }})</button>
+        </form>
         <table class="table align-middle areas">
             <thead class="align-bottom">
             <tr>
@@ -73,16 +82,18 @@
                 <th scope="col" class="text-end">Anfragen<br>{{ _self.column('7 Tage', 'week', sort) }}</th>
                 <th scope="col" class="text-end d-none d-md-table-cell">Anfragen<br>{{ _self.column('30 Tage', 'month', sort) }}</th>
                 <th scope="col">{{ _self.column('Status', 'status', sort) }}</th>
+                <th scope="col"><span class="visually-hidden">Aktualisieren</span></th>
             </tr>
             </thead>
             <tbody>
             {% for area in areas %}
                 <tr>
                     <th scope="row" class="name">
-                        {{ area.name }}
+                        {% if area.city %}<a href="{{ path('tiles_admin_city', {id: area.city.id}) }}">{{ area.name }}</a>{% else %}{{ area.name }}{% endif %}
+
                         {# Auf dem Telefon ersetzt diese Zeile die ausgeblendeten Spalten. #}
                         <div class="small fw-normal text-body-secondary d-md-none">
-                            {{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}, {{ _self.size(area.size) }}, {{ _self.number(area.month) }} in 30 Tagen
+                            {{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}, {{ format.size(area.size) }}, {{ format.number(area.month) }} <span class="text-nowrap">in 30 Tagen</span>
                         </div>
                     </th>
                     <td class="d-none d-md-table-cell">{{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}</td>
@@ -90,11 +101,32 @@
                         {{ _self.age(area.days) }}
                         <div class="small text-body-secondary">{{ area.date ? area.date|date('d.m.y', 'UTC') : area.version }}</div>
                     </td>
-                    <td class="text-end text-nowrap d-none d-md-table-cell">{{ _self.size(area.size) }}</td>
-                    <td class="text-end">{{ _self.number(area.week) }}</td>
-                    <td class="text-end d-none d-md-table-cell">{{ _self.number(area.month) }}</td>
-                    <td><span class="badge text-wrap text-bg-{{ statuses[area.status][1] }}">{{ statuses[area.status][0] }}</span></td>
+                    <td class="text-end text-nowrap d-none d-md-table-cell">{{ format.size(area.size) }}</td>
+                    <td class="text-end">{{ format.number(area.week) }}</td>
+                    <td class="text-end d-none d-md-table-cell">{{ format.number(area.month) }}</td>
+                    <td><span class="badge text-wrap text-bg-{{ statuses[area.status][1] }}">{{ statuses[area.status][0] }}</span>{% if area.job.status|default == 'done' %}<div class="small text-body-secondary" title="{{ area.job.finished_at|date('d.m.Y H:i') }}">fertig {{ area.job.finished_at|date('d.m.') }}</div>{% endif %}</td>
+                    <td class="text-end">
+                        {% if area.status != 'removed' and not area.blocked and area.job.status|default not in ['waiting', 'running'] %}
+                            <form method="post" action="{{ path('tiles_admin_area_refresh', {sort: sort}) }}">
+                                <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_areas') }}">
+                                <input type="hidden" name="area" value="{{ area.slug }}">
+                                <button type="submit" class="btn btn-sm btn-outline-primary" title="Aktualisieren" aria-label="{{ area.name }} aktualisieren"><span class="d-md-none" aria-hidden="true">↻</span><span class="d-none d-md-inline" aria-hidden="true">Aktualisieren</span></button>
+                            </form>
+                        {% endif %}
+                    </td>
                 </tr>
+                {% set dropped = area.city and area.city.mirrored is same as(false) %}
+                {# Eigene Zeile über die ganze Breite: ein Fehlertext passt in keine Spalte. #}
+                {% set open = area.job and area.job.status != 'done' %}
+                {% if open or dropped or (area.blocked and area.status != 'removed') %}
+                    <tr class="note">
+                        <td colspan="8" class="small">
+                            {{ include('tiles_admin/_job.html.twig', {job: open ? area.job : null}, with_context = false) }}
+                            {% if dropped %}<div class="text-body-secondary">Stadt abgewählt: Das Archiv wird weiter ausgeliefert, aber nicht mehr mit allen anderen aktualisiert.</div>{% endif %}
+                            {% if area.blocked and area.status != 'removed' %}<div class="text-body-secondary">Von hier aus nicht aktualisierbar: {{ area.blocked }}</div>{% endif %}
+                        </td>
+                    </tr>
+                {% endif %}
             {% endfor %}
             </tbody>
         </table>
