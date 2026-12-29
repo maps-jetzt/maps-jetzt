@@ -6,6 +6,7 @@ use App\Command\TilesExtractCommand;
 use App\Command\TilesLatestCommand;
 use App\Service\Tiles\PlanetLocator;
 use App\Service\Tiles\PmtilesReader;
+use App\Service\Tiles\TileExtractor;
 use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
 use App\Tests\Tiles\TileFixtures;
@@ -177,7 +178,7 @@ class TilesExtractCommandTest extends TestCase
 
         self::assertSame(1, $tester->getStatusCode());
         self::assertStringContainsString('gzip-compressed', $tester->getDisplay());
-        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+        self::assertSame([], $this->files());
     }
 
     public function testFirstFailedExtractionLeavesNothingBehind(): void
@@ -185,7 +186,7 @@ class TilesExtractCommandTest extends TestCase
         $tester = $this->extract(['slug' => 'neu', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/fail/tiles.pmtiles']);
 
         self::assertSame(1, $tester->getStatusCode());
-        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+        self::assertSame([], $this->files());
     }
 
     public static function invalidSlugs(): array
@@ -200,7 +201,7 @@ class TilesExtractCommandTest extends TestCase
 
         self::assertSame(2, $tester->getStatusCode());
         self::assertStringNotContainsString('fake-pmtiles', $tester->getDisplay());
-        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+        self::assertSame([], $this->files());
     }
 
     public static function invalidOptions(): array
@@ -224,7 +225,7 @@ class TilesExtractCommandTest extends TestCase
         $tester = $this->extract(['slug' => 'city', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'] + $options);
 
         self::assertSame(2, $tester->getStatusCode());
-        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+        self::assertSame([], $this->files());
     }
 
     public function testRegionExtractIsMarkedAndTakesItsBoundsFromTheArchive(): void
@@ -271,7 +272,46 @@ class TilesExtractCommandTest extends TestCase
 
         self::assertSame(1, $tester->getStatusCode());
         self::assertStringContainsString('PMTILES_BINARY', $tester->getDisplay());
-        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+        self::assertSame([], $this->files());
+    }
+
+    public function testAFullDiskIsNoticedBeforeAnythingRuns(): void
+    {
+        $this->extract($input = ['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'])->assertCommandIsSuccessful();
+        $archive = file_get_contents($this->dir . '/city.pmtiles');
+        $tester = $this->extract($input, diskReserve: \PHP_INT_MAX >> 1);
+
+        self::assertSame(1, $tester->getStatusCode());
+        self::assertStringContainsString('Not enough disk space', $tester->getDisplay());
+        self::assertStringNotContainsString('fake-pmtiles', $tester->getDisplay());
+        self::assertSame($archive, file_get_contents($this->dir . '/city.pmtiles'));
+    }
+
+    public function testAHangingBinaryIsStopped(): void
+    {
+        $started = time();
+        $tester = $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/hang/tiles.pmtiles'], silenceLimit: 1);
+
+        self::assertSame(1, $tester->getStatusCode());
+        self::assertStringContainsString('was silent', $tester->getDisplay());
+        self::assertLessThan(10, time() - $started);
+        self::assertSame([], $this->files());
+    }
+
+    /**
+     * Stirbt nur PHP, läuft go-pmtiles weiter. Es hat die Sperre geerbt, ein zweiter Ausschnitt wartet also auf sein Ende.
+     */
+    public function testTheLockOutlivesPhpAsLongAsTheBinaryRuns(): void
+    {
+        $extractor = new TileExtractor($this->dir, self::FAKE_BINARY);
+        $lock = $extractor->lock('.extract.lock');
+        $child = proc_open(['sleep', '30'], [], $pipes);
+        fclose($lock);
+        self::assertNull($extractor->lock('.extract.lock'));
+
+        proc_terminate($child, 9);
+        proc_close($child);
+        self::assertNotNull($extractor->lock('.extract.lock'));
     }
 
     public function testArgumentsReachTheBinaryWithoutAShell(): void
@@ -338,13 +378,12 @@ class TilesExtractCommandTest extends TestCase
         $planet->latest();
     }
 
-    private function extract(array $input, string $binary = self::FAKE_BINARY): CommandTester
+    private function extract(array $input, string $binary = self::FAKE_BINARY, int $diskReserve = 0, int $silenceLimit = 900): CommandTester
     {
         $command = new TilesExtractCommand(
             new TileIndexBuilder(new TileIndex($this->dir), $this->dir),
             new PlanetLocator(new MockHttpClient(new MockResponse(self::FILES_TXT)), 'https://btrfs.example.test/files.txt', $this->dir),
-            $this->dir,
-            $binary,
+            new TileExtractor($this->dir, $binary, $diskReserve, $silenceLimit),
             'latest',
         );
 
@@ -360,8 +399,16 @@ class TilesExtractCommandTest extends TestCase
     private function leftovers(): array
     {
         return array_values(array_filter(
-            array_map(basename(...), glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE) ?: []),
+            $this->files(),
             static fn (string $name): bool => 1 !== preg_match('/^([a-z0-9-]+\.(pmtiles|json)|_index\.php)$/', $name),
         ));
+    }
+
+    /**
+     * @return list<string> alles im Verzeichnis außer der Sperrdatei, die immer liegen bleibt
+     */
+    private function files(): array
+    {
+        return array_values(array_diff(array_map(basename(...), glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE) ?: []), ['.extract.lock']));
     }
 }

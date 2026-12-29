@@ -4,6 +4,7 @@
 # bestimmt, was passiert:
 #   .../fail/...       schreibt einen Rest und endet mit Fehler (abgebrochener Download)
 #   .../truncated/...  endet erfolgreich, liefert aber nur den Anfang des Archivs
+#   .../hang/...       meldet sich nicht mehr
 #   sonst              kopiert die Quelle an das Ziel
 [ "$1" = extract ] || { echo "fake-pmtiles: unerwarteter Aufruf: $*" >&2; exit 2; }
 source=$2
@@ -15,6 +16,10 @@ case "$source" in
         echo "halb" > "$output"
         echo "fake-pmtiles: Verbindung abgebrochen" >&2
         exit 3
+        ;;
+    */hang/*)
+        echo "halb" > "$output"
+        exec sleep 60
         ;;
     */truncated/*)
         head -c 4000 "$source" > "$output"
