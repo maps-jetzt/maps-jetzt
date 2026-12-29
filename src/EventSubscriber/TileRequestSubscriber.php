@@ -9,6 +9,7 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 
@@ -26,6 +27,8 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * auf, was Router, Locale und Webpack Encore für eine Anfrage angelegt haben.
  * Encore baut dafür jedes Mal seinen Cache und einen HTTP-Client zusammen. Eine
  * Kachelanfrage kommt bei keinem von ihnen vorbei – es gibt nichts aufzuräumen.
+ * Aus demselben Grund endet kernel.response hier: seit dem Adminbereich hören
+ * dort auch Listener der Firewall zu, die eine Kachel nichts angeht.
  *
  * Gezählt wird in kernel.terminate: unter PHP-FPM hat der Client seine Kachel
  * dann schon, eine langsame Platte hält sie nicht auf.
@@ -50,7 +53,9 @@ class TileRequestSubscriber implements EventSubscriberInterface
         return [
             // Nach DebugHandlersListener (2048), vor Sitzung (128) und Router (32).
             KernelEvents::REQUEST => ['onRequest', 512],
-            KernelEvents::FINISH_REQUEST => ['onFinishRequest', 1024],
+            // Beide vor ControllerAttributesListener (10000): schon der lädt die Expression Language.
+            KernelEvents::RESPONSE => ['onResponse', 16384],
+            KernelEvents::FINISH_REQUEST => ['onFinishRequest', 16384],
             KernelEvents::TERMINATE => 'onTerminate',
         ];
     }
@@ -74,6 +79,15 @@ class TileRequestSubscriber implements EventSubscriberInterface
         }
 
         $this->answered = $request;
+    }
+
+    public function onResponse(ResponseEvent $event): void
+    {
+        if ($this->answered === $event->getRequest()) {
+            // Das eine, was hier von den übrigen Listenern gebraucht wird (sonst ResponseListener).
+            $event->getResponse()->setCharset('UTF-8')->prepare($event->getRequest());
+            $event->stopPropagation();
+        }
     }
 
     public function onFinishRequest(FinishRequestEvent $event): void
