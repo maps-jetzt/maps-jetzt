@@ -1,13 +1,11 @@
 # maps.jetzt
 
-A geospatial web application for visualizing GPS activities, heatmaps, and generating static map images. Built with Symfony, PostGIS, and OpenLayers.
+A geospatial web application for visualizing heatmaps of GPS tracks and generating static map images. Built with Symfony, PostGIS, and OpenLayers.
 
 ## Features
 
-- **Interactive Map** -- Browse GPS activities on a vector tile map powered by OpenLayers and MVT
-- **Heatmap Visualization** -- Aggregate encoded polylines into heatmaps with semi-transparent rendering
-- **Static Map Generation** -- Create PNG images with polylines and FontAwesome markers via API
-- **GPX Import** -- Batch import GPX files into the database via CLI
+- **Heatmap Visualization** -- Aggregate encoded polylines into heatmaps, rendered from MVT vector tiles with a glow effect, selectable color schemes and clickable tracks
+- **Static Map Generation** -- Create PNG or WebP images with polylines and FontAwesome markers via API
 - **API Documentation** -- Swagger UI at `/api/doc` with full OpenAPI specs
 - **Tile Mirror** -- Vector tiles for selected areas from PMTiles archives on `tiles.maps.jetzt`, everything else redirected to OpenFreeMap
 - **Tile Admin** -- Age, size and requests per tile area on `tiles.maps.jetzt/admin`, login by passkey only
@@ -16,16 +14,17 @@ A geospatial web application for visualizing GPS activities, heatmaps, and gener
 
 | Layer | Technology |
 |---|---|
-| Backend | Symfony 8.0, PHP 8.5 |
+| Backend | Symfony 8.2, PHP 8.5 |
 | Database | PostgreSQL 15, PostGIS 3.3 |
 | ORM | Doctrine with `jsor/doctrine-postgis` |
-| Frontend | OpenLayers 10, Stimulus, Webpack Encore |
+| Frontend | OpenLayers 10, Bootstrap 5.3, Stimulus, Webpack Encore |
 | API Docs | NelmioApiDocBundle (Swagger/OpenAPI) |
-| Map Tiles | OpenStreetMap via `tile.openstreetmap.org` |
+| Heatmap basemap | OpenFreeMap Liberty style (bundled in `assets/styles/liberty.json`, tiles from `tiles.openfreemap.org`) |
+| Static map tiles | OpenStreetMap raster tiles, URL configurable via `STATIC_MAP_TILE_URL` |
 
 ## Requirements
 
-- PHP 8.5+ with GD extension
+- PHP 8.5+ with GD extension (including WebP and FreeType support)
 - PostgreSQL 15+ with PostGIS
 - Node.js 18+
 - Composer
@@ -58,32 +57,28 @@ The default `.env` is pre-configured for the Docker setup:
 DATABASE_URL="pgsql://docker:docker@127.0.0.1:25432/gis?serverVersion=15&charset=utf8"
 ```
 
-Override locally with `.env.local` if needed.
+Override locally with `.env.local` if needed. Two more variables matter:
+
+| Variable | Description |
+|---|---|
+| `STATIC_MAP_API_TOKENS` | Comma-separated list of API tokens for all writing API requests. Empty (the default) means every writing request is rejected, so set real tokens in `.env.local`. |
+| `STATIC_MAP_TILE_URL` | Tile URL template for static maps, defaults to `https://tile.openstreetmap.org/{z}/{x}/{y}.png`. In production, point it to a caching tile proxy to spare the OSM servers. |
 
 ### 4. Create the database schema
 
 ```bash
-php bin/console doctrine:schema:update --dump-sql
+php bin/console doctrine:migrations:migrate
 ```
 
-Review the output and run the relevant `CREATE TABLE` / `ALTER TABLE` statements manually:
+The migration creates the `heatmap` and `heatmap_polyline` tables including the GIST index on the geometry column.
 
-```bash
-php bin/console dbal:run-sql "CREATE TABLE activity (...)"
-```
-
-> **Note:** `doctrine:schema:update --force` may fail because it tries to drop `pg_cron` sequences. Always use `--dump-sql` first and apply selectively.
-
-For heatmap polylines, create a spatial index manually:
-
-```sql
-CREATE INDEX heatmap_polyline_geom_idx ON heatmap_polyline USING GIST (geom);
-```
+> **Note:** Avoid `doctrine:schema:update --force`: it may fail because it tries to drop `pg_cron` sequences.
 
 ### 5. Build frontend assets
 
 ```bash
-npm run dev       # Development build with watch
+npm run dev       # Development build
+npm run watch     # Development build with watch
 npm run build     # Production build
 ```
 
@@ -101,49 +96,64 @@ The application is now available at `https://127.0.0.1:8000`.
 
 | Route | Description |
 |---|---|
-| `/map` | Interactive map showing all imported activities |
 | `/heatmap/{identifier}` | Heatmap visualization for a specific identifier |
 | `/api/doc` | Swagger UI with API documentation |
 
 ### CLI Commands
 
-**Import GPX files:**
+**Seed a heatmap with test data:**
 
 ```bash
-php bin/console app:import-gpx /path/to/gpx/files
+php bin/console app:seed-heatmap my-heatmap --tracks=200
 ```
 
-Reads all `.gpx` files from the given directory and creates `Activity` entities with LINESTRING geometry.
+Generates random tracks and stores them in the given heatmap.
+
+### Tests
+
+```bash
+php bin/phpunit
+```
+
+The heatmap tests need the running PostGIS container and use the database from `.env.test`. Tile requests go to an unreachable address in the test environment, so the static map tests run without network access.
 
 ## API
 
 All endpoints are documented at `/api/doc`. Summary:
 
-### Activities
+### Authentication
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/tiles/{z}/{x}/{y}.mvt` | MVT vector tiles for activities |
-| `GET` | `/api/tracks` | All tracks as GeoJSON FeatureCollection |
+Every writing request (`POST`, `PATCH`, `DELETE`, ...) below `/api/` needs one of the tokens from `STATIC_MAP_API_TOKENS`:
+
+```
+Authorization: Bearer <token>
+```
+
+Without a valid token the API answers with `401`. Reading requests, tiles and generated images are public.
 
 ### Heatmaps
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/heatmaps` | Create a new heatmap |
-| `POST` | `/api/heatmaps/{identifier}/polylines` | Add Google-encoded polylines to a heatmap |
-| `GET` | `/api/heatmaps/{identifier}/tiles/{z}/{x}/{y}.mvt` | MVT vector tiles for a heatmap |
+| `POST` | `/api/heatmaps` | Create a new heatmap, optionally with `center` (`[lon, lat]`) and `zoom` |
+| `PATCH` | `/api/heatmaps/{identifier}` | Update `center` and `zoom` of a heatmap |
+| `POST` | `/api/heatmaps/{identifier}/polylines` | Add Google-encoded polylines, returns their MD5 hashes |
+| `GET` | `/api/heatmaps/{identifier}/polylines` | List polylines with hash, creation date and bounding box |
+| `DELETE` | `/api/heatmaps/{identifier}/polylines/{hash}` | Delete a polyline by its hash |
+| `GET` | `/tiles/heatmaps/{identifier}/{z}/{x}/{y}.mvt` | MVT vector tiles for a heatmap (with `ETag`, cached for one hour) |
 
 **Create a heatmap and add polylines:**
 
 ```bash
 # Create heatmap
 curl -X POST https://127.0.0.1:8000/api/heatmaps \
+  -H 'Authorization: Bearer <token>' \
   -H 'Content-Type: application/json' \
-  -d '{"identifier": "my-heatmap"}'
+  -d '{"identifier": "my-heatmap", "center": [9.99, 53.55], "zoom": 12}'
 
 # Add polylines (Google Encoded Polyline format)
 curl -X POST https://127.0.0.1:8000/api/heatmaps/my-heatmap/polylines \
+  -H 'Authorization: Bearer <token>' \
   -H 'Content-Type: application/json' \
   -d '{"polylines": ["myyeI}r_|@aCyAg@qP..."]}'
 ```
@@ -152,16 +162,20 @@ curl -X POST https://127.0.0.1:8000/api/heatmaps/my-heatmap/polylines \
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `POST` | `/api/static-map` | Generate a PNG map image with polylines and markers |
+| `POST` | `/api/static-map` | Generate a map image with polylines and markers |
+| `GET` | `/maps/{filename}` | Fetch a generated image |
+| `DELETE` | `/api/maps/{filename}` | Delete a generated image |
 
 **Generate a static map:**
 
 ```bash
 curl -X POST https://127.0.0.1:8000/api/static-map \
+  -H 'Authorization: Bearer <token>' \
   -H 'Content-Type: application/json' \
   -d '{
     "width": 800,
     "height": 600,
+    "format": "webp",
     "elements": [
       {
         "type": "polyline",
@@ -180,7 +194,7 @@ curl -X POST https://127.0.0.1:8000/api/static-map \
   }'
 ```
 
-Returns a JSON response with the URL to the generated PNG image. Images are cached by content hash in `public/maps/`.
+`width` and `height` must be between 100 and 2000 pixels, `format` is `png` (default) or `webp`, and a request may contain up to 100 elements. The response is JSON with the URL of the generated image. Images are cached by content hash in `public/maps/`.
 
 ## Tile Mirror (tiles.maps.jetzt)
 
@@ -472,14 +486,13 @@ The tile tests need no database server (the statistics and admin tests use an SQ
 ```
 src/
   Controller/
-    ApiController.php             # Activity tiles + tracks
-    HeatmapApiController.php      # Heatmap CRUD + tiles
+    HeatmapApiController.php      # Heatmap API + tiles
     HeatmapController.php         # Heatmap frontend page
-    MapController.php             # Map frontend page
     StaticMapController.php       # Static map generation API
+  EventSubscriber/
+    ApiWriteAuthenticationSubscriber.php  # Bearer token check for writing API requests
   Entity/
-    Activity.php                  # GPS track (LINESTRING, SRID 4326)
-    Heatmap.php                   # Heatmap container
+    Heatmap.php                   # Heatmap container with optional viewport
     TileRequestCount.php          # Tile requests per day, area and zoom
     TileAdminPasskey.php          # Passkey for the tile admin area
     TileAdminInvitation.php       # One-time link to register one
@@ -489,7 +502,7 @@ src/
     StaticMap/                    # Static map generation pipeline
       StaticMapGenerator.php      # Orchestrator
       TileCalculator.php          # Web Mercator math
-      TileFetcher.php             # Parallel OSM tile fetching
+      TileFetcher.php             # Parallel tile fetching
       ImageComposer.php           # GD image composition
       MarkerRenderer.php          # FontAwesome marker rendering
       PolylineDecoder.php         # Polyline to pixel coordinates
@@ -501,19 +514,20 @@ src/
     PolylineElement.php
     MarkerElement.php
   Command/
-    ImportGpxCommand.php          # GPX file import CLI
+    SeedHeatmapCommand.php        # Test data seeder
 
 assets/
   controllers/
-    map_controller.js             # Stimulus: interactive map
     heatmap_controller.js         # Stimulus: heatmap visualization
-  fonts/                          # FontAwesome TTF files
+  styles/
+    liberty.json                  # OpenFreeMap Liberty basemap style
+  fonts/                          # FontAwesome and DejaVu Sans TTF files
 ```
 
 ## Database Notes
 
-- **Activity** geometry is stored in SRID 4326 (WGS84)
 - **HeatmapPolyline** geometry is stored in SRID 3857 (Web Mercator), input in 4326 is transformed via `ST_Transform`
+- Polylines are unique per heatmap by the MD5 hash of their encoded string
 - MVT tiles are generated with `ST_AsMVT` / `ST_AsMVTGeom` and served as `application/x-protobuf`
 
 ## License
