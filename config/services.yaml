@@ -31,6 +31,8 @@ parameters:
     env(PMTILES_BINARY): 'pmtiles'
     env(TILES_SOURCE): 'latest'
     tiles.planet_index: 'https://btrfs.openfreemap.com/files.txt'
+    # Städte für den Adminbereich (app:tiles:cities): öffentlich, ohne Anmeldung.
+    tiles.city_list: 'https://criticalmass.in/api/city?size=5000'
     # Kachelstatistik: hier schreibt jede Kachelanfrage eine Zeile, app:tiles:stats-flush überträgt sie in die
     # Datenbank. Nicht in TILES_DIR: dort liegt PHP-Code, und die Web-Prozesse sollen dort nicht schreiben dürfen.
     env(TILES_STATS_DIR): '%kernel.project_dir%/var/tiles-stats'
