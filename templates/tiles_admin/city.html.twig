@@ -1,0 +1,64 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% import 'tiles_admin/_macros.html.twig' as format %}
+
+{% block title %}{{ city.name }} – {{ parent() }}{% endblock %}
+
+{% block content %}
+    <p><a href="{{ path('tiles_admin_cities') }}">Alle Städte</a></p>
+    <h1 class="h3 text-break">{{ city.name }}</h1>
+
+    {% if city.missing %}
+        <div class="alert alert-warning">Beim letzten Abruf nicht mehr bei criticalmass.in, zuletzt gesehen am {{ city.lastSeenAt|date('d.m.Y') }}. Hier ändert das nichts.</div>
+    {% endif %}
+    {% if refusal %}<div class="alert alert-warning">Lässt sich so nicht spiegeln: {{ refusal }}</div>{% endif %}
+
+    <dl class="row mb-3">
+        <dt class="col-sm-3">Einwohner</dt><dd class="col-sm-9">{{ city.population ? format.number(city.population) : 'unbekannt' }}</dd>
+        <dt class="col-sm-3">Zeitzone</dt><dd class="col-sm-9">{{ city.timezone ?? 'unbekannt' }}</dd>
+        <dt class="col-sm-3">Mittelpunkt</dt><dd class="col-sm-9">{{ city.latitude is null ? 'unbekannt' : city.latitude|round(5) ~ ', ' ~ city.longitude|round(5) }}</dd>
+        <dt class="col-sm-3">Rechteck</dt><dd class="col-sm-9 text-break">{{ bbox ? bbox|join(', ') : '–' }}</dd>
+        <dt class="col-sm-3">Spiegel</dt><dd class="col-sm-9">{{ city.mirrored ? 'gewählt' : city.mirrored is null ? 'nicht gewählt' : 'abgewählt' }}</dd>
+        <dt class="col-sm-3">Archiv</dt>
+        <dd class="col-sm-9 text-break">{% if size is null %}keines{% else %}{{ city.area }}.pmtiles, {{ format.size(size) }}{% if sidecar.source_version|default is not empty %}, Stand {{ sidecar.source_version }}{% endif %}{% endif %}</dd>
+        {% if job %}<dt class="col-sm-3">Auftrag</dt><dd class="col-sm-9">{{ include('tiles_admin/_job.html.twig', {job: job}, with_context = false) }}</dd>{% endif %}
+    </dl>
+
+    <form method="post" action="{{ path('tiles_admin_cities_choose') }}" class="mb-4">
+        <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_cities') }}">
+        <input type="hidden" name="ids[]" value="{{ city.id }}">
+        <input type="hidden" name="back" value="city">
+        {% if city.mirrored %}
+            <button type="submit" name="action" value="drop" class="btn btn-outline-secondary">Abwählen</button>
+            <p class="small text-body-secondary mt-2">Das Archiv bleibt und wird weiter ausgeliefert, aber nicht mehr mit allen anderen aktualisiert. Danach kannst du es hier löschen.</p>
+        {% else %}
+            <button type="submit" name="action" value="choose" class="btn btn-primary" {{ refusal ? 'disabled' }}>Spiegeln</button>
+        {% endif %}
+    </form>
+
+    <form method="post" action="{{ path('tiles_admin_city_radius', {id: city.id}) }}" class="narrow mb-4">
+        <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_cities') }}">
+        <label for="radius" class="form-label">Umkreis in km</label>
+        <div class="input-group">
+            <input type="number" id="radius" name="radius" class="form-control" min="{{ constant('RADIUS_MIN', city) }}" max="{{ constant('RADIUS_MAX', city) }}" step="1" value="{{ city.radius }}" placeholder="{{ city.defaultRadius }}" aria-describedby="radius-help">
+            <button type="submit" class="btn btn-outline-primary">Speichern</button>
+        </div>
+        <div id="radius-help" class="form-text">
+            Leer: {{ city.defaultRadius }} km nach Einwohnerzahl.{% if city.mirrored %} Eine Änderung schneidet das Gebiet neu aus.{% endif %}
+        </div>
+    </form>
+
+    {% if size is not null and not city.mirrored %}
+        <form method="post" action="{{ path('tiles_admin_city_delete_archive', {id: city.id}) }}" class="narrow border border-danger rounded p-3"
+              data-controller="confirm" data-action="confirm#ask" data-confirm-message-value="Archiv von {{ city.name }} löschen?">
+            <h2 class="h5">Archiv löschen</h2>
+            <p>Kacheln dieser Stadt kommen danach aus anderen Gebieten oder von OpenFreeMap.</p>
+            <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_cities') }}">
+            <div class="form-check mb-3">
+                <input type="checkbox" class="form-check-input" id="confirm" name="confirm" value="1" required>
+                <label class="form-check-label" for="confirm">Ja, {{ city.area }}.pmtiles löschen</label>
+            </div>
+            <button type="submit" class="btn btn-danger">Archiv löschen</button>
+        </form>
+    {% endif %}
+{% endblock %}

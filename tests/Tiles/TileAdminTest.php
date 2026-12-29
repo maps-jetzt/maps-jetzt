@@ -4,6 +4,8 @@ namespace App\Tests\Tiles;
 
 use App\Entity\TileAdminInvitation;
 use App\Entity\TileAdminPasskey;
+use App\Entity\TileCity;
+use App\Entity\TileJob;
 use App\Entity\TileRequestCount;
 use App\Repository\TileAdminInvitationRepository;
 use App\Repository\TileAdminPasskeyRepository;
@@ -56,7 +58,7 @@ class TileAdminTest extends WebTestCase
         self::assertInstanceOf(SQLitePlatform::class, $this->connection()->getDatabasePlatform());
         $entityManager = self::getContainer()->get(EntityManagerInterface::class);
         $entityManager->getConfiguration()->setUseSchemaEditorApi(true);
-        new SchemaTool($entityManager)->createSchema(array_map($entityManager->getClassMetadata(...), [TileRequestCount::class, TileAdminPasskey::class, TileAdminInvitation::class]));
+        new SchemaTool($entityManager)->createSchema(array_map($entityManager->getClassMetadata(...), [TileRequestCount::class, TileAdminPasskey::class, TileAdminInvitation::class, TileCity::class, TileJob::class]));
     }
 
     protected function tearDown(): void
@@ -337,13 +339,16 @@ class TileAdminTest extends WebTestCase
 
     public function testEverythingButLoginAndRegistrationNeedsLogin(): void
     {
-        foreach (['/admin', '/admin/', '/%61dmin', '/admin/passkeys', '/admin/gibtsnicht'] as $path) {
+        foreach (['/admin', '/admin/', '/%61dmin', '/admin/passkeys', '/admin/cities', '/admin/cities/1', '/admin/gibtsnicht'] as $path) {
             $this->client->request('GET', $path);
             self::assertContains($this->client->getResponse()->getStatusCode(), [301, 302, 404], $path);
         }
 
-        $this->client->request('POST', '/admin/passkeys/1/remove');
-        self::assertResponseRedirects('/admin/login');
+        foreach (['/admin/passkeys/1/remove', '/admin/areas/refresh', '/admin/areas/refresh-outdated', '/admin/cities/sync', '/admin/cities/choose', '/admin/cities/1/radius', '/admin/cities/1/delete-archive'] as $path) {
+            $this->client->request('POST', $path);
+            self::assertResponseRedirects('/admin/login', message: $path);
+        }
+
         $this->post('/admin/register/options', [], 403);
 
         $this->client->getCookieJar()->clear();
@@ -358,13 +363,13 @@ class TileAdminTest extends WebTestCase
     public function testAdminExistsOnlyOnTheTilesHost(): void
     {
         foreach (['maps.jetzt', 'x.tiles.maps.jetzt', 'tilesXmaps.jetzt', 'tiles.maps.jetzt.example.org'] as $host) {
-            foreach (['/admin', '/admin/login', '/admin/register', '/admin/passkeys'] as $path) {
+            foreach (['/admin', '/admin/login', '/admin/register', '/admin/passkeys', '/admin/cities', '/admin/cities/1'] as $path) {
                 $this->client->request('GET', $path, server: ['HTTP_HOST' => $host]);
                 self::assertResponseStatusCodeSame(404, $host . $path);
                 self::assertStringNotContainsString('no-store', $this->client->getResponse()->headers->get('Cache-Control'));
             }
 
-            foreach (['/admin/login', '/admin/login/options', '/admin/register/options', '/admin/logout'] as $path) {
+            foreach (['/admin/login', '/admin/login/options', '/admin/register/options', '/admin/logout', '/admin/areas/refresh', '/admin/cities/sync'] as $path) {
                 $this->client->request('POST', $path, server: ['HTTP_HOST' => $host, 'CONTENT_TYPE' => 'application/json'], content: '{}');
                 self::assertResponseStatusCodeSame(404, $host . $path);
             }
@@ -431,7 +436,8 @@ class TileAdminTest extends WebTestCase
         $this->logIn($this->register($this->invite()));
         $read('/admin');
         $read('/admin/passkeys');
-        self::assertCount(4, array_unique($titles));
+        $read('/admin/cities');
+        self::assertCount(5, array_unique($titles));
     }
 
     /**
@@ -695,7 +701,7 @@ class TileAdminTest extends WebTestCase
     {
         $rows = [];
 
-        foreach ($crawler->filter('.areas tbody tr')->each(static fn (Crawler $row): array => $row->children()->each(static fn (Crawler $cell): string => $cell->text())) as $cells) {
+        foreach ($crawler->filter('.areas tbody tr:not(.note)')->each(static fn (Crawler $row): array => $row->children()->each(static fn (Crawler $cell): string => $cell->text())) as $cells) {
             $rows[explode(' ', $cells[0])[0]] = $cells;
         }
 

@@ -3,7 +3,8 @@
 namespace App\Command;
 
 use App\Service\Tiles\PlanetLocator;
-use App\Service\Tiles\PmtilesReader;
+use App\Service\Tiles\TileExtractor;
+use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -16,10 +17,6 @@ use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 
 /**
  * Schneidet mit go-pmtiles ein Gebiet aus dem Planet-Archiv von OpenFreeMap.
- *
- * Das neue Archiv entsteht neben dem alten, wird geprüft und erst dann per
- * Umbenennen an dessen Stelle gesetzt: ein abgebrochener oder kaputter Download
- * lässt den bisherigen Stand unberührt, und Anfragen sehen nie eine halbe Datei.
  */
 #[AsCommand(
     name: 'app:tiles:extract',
@@ -27,18 +24,10 @@ use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 )]
 class TilesExtractCommand extends Command
 {
-    private const array WORLD = [-180.0, -85.0511287, 180.0, 85.0511287];
-    private const int BASE_MAXZOOM = 7;
-    /** go-pmtiles schreibt laufend; eine so lange unberührte Zwischendatei gehört zu keinem Lauf mehr. */
-    private const int STALE_AFTER = 3600;
-
     public function __construct(
         private readonly TileIndexBuilder $builder,
         private readonly PlanetLocator $planet,
-        #[Autowire('%tiles.dir%')]
-        private readonly string $dir,
-        #[Autowire('%env(PMTILES_BINARY)%')]
-        private readonly string $binary,
+        private readonly TileExtractor $extractor,
         #[Autowire('%env(TILES_SOURCE)%')]
         private readonly string $defaultSource,
     ) {
@@ -54,7 +43,7 @@ class TilesExtractCommand extends Command
             ->addOption('name', null, InputOption::VALUE_REQUIRED, 'Display name (default: the slug)')
             ->addOption('kind', null, InputOption::VALUE_REQUIRED, '"area" or "base" (world-wide archive for the low zoom levels)', 'area')
             ->addOption('minzoom', null, InputOption::VALUE_REQUIRED, 'Minimum zoom level')
-            ->addOption('maxzoom', null, InputOption::VALUE_REQUIRED, 'Maximum zoom level (default for "base": ' . self::BASE_MAXZOOM . ')')
+            ->addOption('maxzoom', null, InputOption::VALUE_REQUIRED, 'Maximum zoom level (default for "base": ' . TileExtractor::BASE_MAXZOOM . ')')
             ->addOption('source', null, InputOption::VALUE_REQUIRED, 'Planet archive as URL or path, "latest" looks up the newest version (default: TILES_SOURCE)')
             ->addOption('criticalmass-id', null, InputOption::VALUE_REQUIRED, 'City id at criticalmass.in')
             ->addOption('criticalmass-slug', null, InputOption::VALUE_REQUIRED, 'City slug at criticalmass.in')
@@ -90,13 +79,13 @@ class TilesExtractCommand extends Command
             $zooms = [];
 
             foreach (['minzoom', 'maxzoom'] as $option) {
-                $value = $input->getOption($option) ?? ('base' === $kind && 'maxzoom' === $option ? (string) self::BASE_MAXZOOM : null);
+                $value = $input->getOption($option) ?? ('base' === $kind && 'maxzoom' === $option ? (string) TileExtractor::BASE_MAXZOOM : null);
 
-                if (null !== $value && (!ctype_digit($value) || (int) $value > 14)) {
+                if (null !== $value && (!ctype_digit($value) || (int) $value > TileIndex::MAX_ZOOM)) {
                     throw new \InvalidArgumentException("--$option must be between 0 and 14.");
                 }
 
-                $zooms[$option] = $value;
+                $zooms[$option] = null === $value ? null : (int) $value;
             }
         } catch (\InvalidArgumentException $exception) {
             $output->writeln('<error>' . $exception->getMessage() . '</error>');
@@ -104,23 +93,7 @@ class TilesExtractCommand extends Command
             return Command::INVALID;
         }
 
-        $target = $this->dir . '/' . $slug . '.pmtiles';
-        // Im selben Verzeichnis (Umbenennen bleibt atomar) und mit einer Endung, die der Index nicht einsammelt.
-        $temporary = $this->dir . '/.' . $slug . '.' . bin2hex(random_bytes(4)) . '.pmtiles.tmp';
-
         try {
-            if (!is_dir($this->dir) && !@mkdir($this->dir, 0775, true) && !is_dir($this->dir)) {
-                throw new \RuntimeException('Cannot create tile directory: ' . $this->dir);
-            }
-
-            // Ein abgeschossener Lauf (Signal, Cron-Zeitlimit) kommt nicht mehr zum Aufräumen und
-            // ließe sonst bis zu einer Archivgröße liegen – bei jedem Abbruch unter neuem Namen.
-            foreach (glob($this->dir . '/{.,}*.tmp', \GLOB_BRACE) ?: [] as $leftover) {
-                if (@filemtime($leftover) < time() - self::STALE_AFTER) {
-                    @unlink($leftover);
-                }
-            }
-
             $source = (string) ($input->getOption('source') ?? $this->defaultSource);
 
             if ('' === $source || 'latest' === $source) {
@@ -128,59 +101,22 @@ class TilesExtractCommand extends Command
                 $output->writeln("Latest planet: <info>$source</info>");
             }
 
-            // Als Liste an proc_open: kein Shell-Aufruf, also nichts zu maskieren.
-            $command = [$this->binary, 'extract', $source, $temporary];
-
-            foreach (['bbox' => null === $bbox ? null : implode(',', $bbox), 'region' => $region] + $zooms as $flag => $value) {
-                if (null !== $value) {
-                    $command[] = "--$flag=$value";
-                }
-            }
-
-            $this->runBinary($command, $output);
-
-            $reader = new PmtilesReader($temporary, useApcu: false);
-            $header = $reader->header();
-            $tiles = $reader->verify();
-
-            if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
-                throw new \RuntimeException('The result does not contain gzip-compressed vector tiles.');
-            }
-
-            $metadata = $reader->metadata();
-            unset($reader);
-
-            $sidecar = [
+            $id = $input->getOption('criticalmass-id');
+            $city = $input->getOption('criticalmass-slug');
+            $sidecar = $this->extractor->extract($source, [
                 'slug' => $slug,
                 'name' => (string) ($input->getOption('name') ?? $slug),
                 'kind' => $kind,
-                'bbox' => $bbox ?? ('base' === $kind ? self::WORLD : [$header['minLon'], $header['minLat'], $header['maxLon'], $header['maxLat']]),
-                'minzoom' => $header['minZoom'],
-                'maxzoom' => $header['maxZoom'],
-                'source' => $source,
-                'source_version' => 1 === preg_match('#/(\d{8}_\d{6}_[a-z]+)/#', $source, $match) ? $match[1] : null,
-                'osm_date' => $metadata['osm_date'] ?? null,
-                'extracted_at' => date(\DATE_ATOM),
-                // Polygon-Ausschnitt: im umschließenden Rechteck dürfen Kacheln fehlen.
-                'region' => null !== $region,
-                'criticalmass' => null === $input->getOption('criticalmass-id') && null === $input->getOption('criticalmass-slug') ? null : [
-                    'id' => null === $input->getOption('criticalmass-id') ? null : (int) $input->getOption('criticalmass-id'),
-                    'slug' => $input->getOption('criticalmass-slug'),
-                ],
-                'file_size' => filesize($temporary),
-                'tile_count' => $tiles,
-            ];
+                'bbox' => $bbox,
+                'minzoom' => $zooms['minzoom'],
+                'maxzoom' => $zooms['maxzoom'],
+                'criticalmass' => null === $id && null === $city ? null : ['id' => null === $id ? null : (int) $id, 'slug' => $city],
+            ], static fn (string $text) => $output->write($text, false, OutputInterface::OUTPUT_RAW), $region);
 
-            if (!rename($temporary, $target)) {
-                throw new \RuntimeException('Cannot move the new archive into place: ' . $target);
-            }
-
-            TileIndexBuilder::writeAtomically($this->dir . '/' . $slug . '.json', json_encode($sidecar, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n");
             // Jeder neue Index lässt im OPcache der Web-Prozesse den alten als Abfall zurück (bei 400
             // Gebieten 317 KB): eine Runde über alle Gebiete baut ihn besser einmal am Ende.
             $result = $input->getOption('no-index') ? null : $this->builder->rebuild();
         } catch (ExceptionInterface|\RuntimeException $exception) {
-            @unlink($temporary);
             $output->writeln('<error>' . $exception->getMessage() . '</error>');
 
             return Command::FAILURE;
@@ -193,7 +129,7 @@ class TilesExtractCommand extends Command
         $output->writeln(\sprintf(
             '<info>%s: %d tiles, %.1f MB, version %s. %s</info>',
             $slug,
-            $tiles,
+            $sidecar['tile_count'],
             $sidecar['file_size'] / 1048576,
             $sidecar['source_version'] ?? 'unknown',
             null === $result ? 'Index not rebuilt, run app:tiles:index.' : \count($result['areas']) . ' archives in the index.',
@@ -217,36 +153,12 @@ class TilesExtractCommand extends Command
             throw new \InvalidArgumentException('--bbox expects four numbers: minLon,minLat,maxLon,maxLat');
         }
 
-        [$minLon, $minLat, $maxLon, $maxLat] = $bbox = array_map(floatval(...), $parts);
+        $bbox = array_map(floatval(...), $parts);
 
-        if ($minLon >= $maxLon || $minLat >= $maxLat || $minLon < -180 || $maxLon > 180 || $minLat < -90 || $maxLat > 90) {
+        if (!TileExtractor::isValidBbox($bbox)) {
             throw new \InvalidArgumentException('--bbox is out of range or reversed: minLon,minLat,maxLon,maxLat');
         }
 
         return $bbox;
-    }
-
-    /**
-     * @param list<string> $command
-     */
-    private function runBinary(array $command, OutputInterface $output): void
-    {
-        $process = @proc_open($command, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
-
-        if (!\is_resource($process)) {
-            throw new \RuntimeException('Cannot start go-pmtiles (PMTILES_BINARY): ' . $this->binary);
-        }
-
-        // Fortschritt von go-pmtiles unverändert durchreichen.
-        while (!feof($pipes[1])) {
-            $output->write((string) fread($pipes[1], 8192), false, OutputInterface::OUTPUT_RAW);
-        }
-
-        fclose($pipes[1]);
-        $exitCode = proc_close($process);
-
-        if (0 !== $exitCode) {
-            throw new \RuntimeException(\sprintf('go-pmtiles exited with code %d, the previous archive stays in place.', $exitCode));
-        }
     }
 }

@@ -11,8 +11,9 @@
 
 {% block navbar %}
     {% if is_granted('ROLE_TILES_ADMIN') %}
-        <ul class="navbar-nav flex-row gap-3 me-auto align-items-center">
+        <ul class="navbar-nav flex-row flex-wrap column-gap-3 me-auto align-items-center">
             <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_overview') }}">Gebiete</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_cities') }}">Städte</a></li>
             <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_passkeys') }}">Passkeys</a></li>
             <li class="nav-item">
                 <form method="post" action="{{ path('tiles_admin_logout') }}">

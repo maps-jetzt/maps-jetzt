@@ -12,7 +12,24 @@
     overflow-wrap: anywhere;
 }
 
-/* Vier Spalten auf 320 px Breite. */
+/* Die Zeile mit dem Auftrag gehört zum Gebiet darüber. */
+.areas tr:has(+ .note) > * {
+    border-bottom: 0;
+}
+
+/* Bleibt beim Ankreuzen in Sicht. */
+.actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--bs-body-bg);
+}
+
+/* Der Browser rollt sonst nicht nach, wenn der Fokus hinter der Leiste landet. Reicht auch für ihre zweizeilige Form. */
+html:has(.actions) {
+    scroll-padding-bottom: 7rem;
+}
+
+/* Fünf Spalten auf 320 px Breite. */
 @media (max-width: 575.98px) {
     .areas {
         font-size: .875rem;
