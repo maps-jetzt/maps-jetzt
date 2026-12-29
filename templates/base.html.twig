@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html{% block html_attributes %}{% endblock %}>
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,7 +15,7 @@
 <body>
 <nav class="navbar navbar-dark bg-dark navbar-expand-lg">
     <div class="container-fluid">
-        <a class="navbar-brand" href="/">maps.jetzt</a>
+        {% block brand %}<a class="navbar-brand" href="/">maps.jetzt</a>{% endblock %}
         {% block navbar %}{% endblock %}
         <ul class="navbar-nav">
             <li class="nav-item">

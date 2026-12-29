@@ -1,0 +1,38 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% block title %}Passkeys – {{ parent() }}{% endblock %}
+
+{% block content %}
+    <h1 class="h3">Passkeys</h1>
+    {% if passkeys|length < 2 %}
+        <div class="alert alert-warning">Es gibt nur einen Passkey. Lege einen zweiten auf einem anderen Gerät an, sonst hilft bei Verlust nur die Kommandozeile.</div>
+    {% endif %}
+
+    <ul class="list-group mb-4">
+        {% for passkey in passkeys %}
+            <li class="list-group-item d-flex justify-content-between align-items-center gap-3">
+                <div class="text-break">
+                    <strong>{{ passkey.name }}</strong>
+                    {% if passkey.id == app.user.id %}<span class="badge text-bg-secondary">diese Sitzung</span>{% endif %}
+                    <div class="small text-body-secondary">
+                        angelegt {{ passkey.createdAt|date('d.m.Y') }},
+                        {{ passkey.lastUsedAt ? 'zuletzt benutzt ' ~ passkey.lastUsedAt|date('d.m.Y H:i') : 'noch nie benutzt' }}
+                    </div>
+                </div>
+                {% if passkeys|length > 1 %}
+                    <form method="post" action="{{ path('tiles_admin_passkey_remove', {id: passkey.id}) }}"
+                          data-controller="confirm" data-action="confirm#ask"
+                          data-confirm-message-value="{{ passkey.id == app.user.id ? 'Diesen Passkey entfernen? Du bist damit angemeldet und wirst abgemeldet.' : 'Diesen Passkey entfernen?' }}">
+                        <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_passkey_remove') }}">
+                        <button type="submit" class="btn btn-sm btn-outline-danger">Entfernen</button>
+                    </form>
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+
+    <div class="narrow">
+        <h2 class="h5">Weiteren Passkey hinzufügen</h2>
+        {{ include('tiles_admin/_register_form.html.twig') }}
+    </div>
+{% endblock %}

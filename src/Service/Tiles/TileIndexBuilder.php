@@ -155,11 +155,13 @@ final class TileIndexBuilder
     }
 
     /**
+     * Was der Index über ein Archiv wissen muss. Wirft, wenn es fehlt oder sich nicht ausliefern lässt.
+     *
      * @param list<string> $warnings
      *
      * @return array{area: array<string, mixed>, metadata: array<string, mixed>}
      */
-    private function describe(string $file, string $slug, array &$warnings): array
+    public function describe(string $file, string $slug, array &$warnings): array
     {
         $reader = new PmtilesReader($file, useApcu: false);
         $header = $reader->header();

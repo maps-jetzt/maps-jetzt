@@ -54,6 +54,14 @@ services:
     # add more service definitions when explicit configuration is needed
     # please note that last definitions always *replace* previous ones
 
+    # Das WebAuthn-Bundle bringt den Serializer mit, und mit ihm richteten sich Fehlerseiten auf allen Hosts nach
+    # dem Accept-Kopf (JSON statt HTML). Es bleibt bei den bisherigen.
+    error_renderer.serializer: '@error_renderer.default'
+
+    # Schreiben und lesen gespeicherte Passkeys als JSON; das Bundle meldet beide (Stand 5.4.2) nicht selbst an.
+    Webauthn\Denormalizer\CredentialRecordDenormalizer: ~
+    Webauthn\Denormalizer\TrustPathDenormalizer: ~
+
     App\Service\StaticMap\TileFetcher:
         arguments:
             $tileServerUrl: '%static_map.tile_server_url%'
