@@ -107,6 +107,8 @@ class TileAdminTest extends WebTestCase
     public function testChallengeIsGoneFromTheSessionFileBeforeTheSessionChanges(): void
     {
         $passkey = $this->register($this->invite());
+        // Neue Sitzung, in der nur die Aufgabe liegt: ohne sie wäre die Sitzung leer.
+        $this->client->getCookieJar()->clear();
         $answer = $passkey->get($this->post('/admin/login/options'));
         $file = self::getContainer()->getParameter('kernel.cache_dir') . '/sessions/' . $this->client->getCookieJar()->all()[0]->getValue() . '.mocksess';
         self::assertStringContainsString('WEBAUTHN_PUBLIC_KEY_OPTIONS', file_get_contents($file));
