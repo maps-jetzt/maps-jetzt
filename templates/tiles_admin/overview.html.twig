@@ -1,5 +1,7 @@
 {% extends 'tiles_admin/base.html.twig' %}
 
+{% block title %}Gebiete – {{ parent() }}{% endblock %}
+
 {% set statuses = {
     current: ['aktuell', 'success'],
     outdated: ['veraltet', 'warning'],

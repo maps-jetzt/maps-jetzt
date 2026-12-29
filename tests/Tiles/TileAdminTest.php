@@ -397,6 +397,24 @@ class TileAdminTest extends WebTestCase
         }
     }
 
+    public function testPagesDeclareTheirLanguageAndHaveTheirOwnTitle(): void
+    {
+        $titles = [];
+        $read = function (string $path) use (&$titles): void {
+            $crawler = $this->client->request('GET', $path);
+            self::assertSame('de', $crawler->filter('html')->attr('lang'), $path);
+            $titles[] = $title = $crawler->filter('title')->text();
+            self::assertStringEndsWith(' – Kachel-Admin – maps.jetzt', $title);
+            self::assertStringStartsWith($crawler->filter('h1')->text() . ' – ', $title);
+        };
+        $read('/admin/login');
+        $read('/admin/register');
+        $this->logIn($this->register($this->invite()));
+        $read('/admin');
+        $read('/admin/passkeys');
+        self::assertCount(4, array_unique($titles));
+    }
+
     /**
      * Ein Prozess, der mehrere Anfragen bedient: die Köpfe des Adminbereichs dürfen nicht an einer Kachel hängen bleiben,
      * und eine Kachel startet keine Sitzung, auch nicht mit dem Cookie eines angemeldeten Browsers.

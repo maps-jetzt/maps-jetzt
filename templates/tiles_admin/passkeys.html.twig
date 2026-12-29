@@ -1,5 +1,7 @@
 {% extends 'tiles_admin/base.html.twig' %}
 
+{% block title %}Passkeys – {{ parent() }}{% endblock %}
+
 {% block content %}
     <h1 class="h3">Passkeys</h1>
     {% if passkeys|length < 2 %}
