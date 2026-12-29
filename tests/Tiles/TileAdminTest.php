@@ -22,6 +22,7 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Security\Http\Event\AuthenticationTokenCreatedEvent;
 
 /**
  * Der Adminbereich von außen, vom Einmal-Link über die Anmeldung bis zur Übersicht.
@@ -97,6 +98,29 @@ class TileAdminTest extends WebTestCase
 
         // Eine Anmeldung gibt es nur einmal: dieselbe Antwort noch einmal geschickt gilt nichts.
         $this->post('/admin/login', $passkey->get($options), 401);
+    }
+
+    /**
+     * Gleichzeitige Anfragen warten auf die Sitzungsdatei. Sie dürfen die Aufgabe dort nicht mehr finden,
+     * auch wenn die erste Anfrage die Datei gleich danach löscht.
+     */
+    public function testChallengeIsGoneFromTheSessionFileBeforeTheSessionChanges(): void
+    {
+        $passkey = $this->register($this->invite());
+        $answer = $passkey->get($this->post('/admin/login/options'));
+        $file = self::getContainer()->getParameter('kernel.cache_dir') . '/sessions/' . $this->client->getCookieJar()->all()[0]->getValue() . '.mocksess';
+        self::assertStringContainsString('WEBAUTHN_PUBLIC_KEY_OPTIONS', file_get_contents($file));
+
+        $contents = null;
+        $this->client->disableReboot();
+        self::getContainer()->get('security.event_dispatcher.tiles_admin')->addListener(AuthenticationTokenCreatedEvent::class, static function () use ($file, &$contents): void {
+            $contents = is_file($file) ? file_get_contents($file) : 'gelöscht, ohne sie zu schreiben';
+        });
+        $this->post('/admin/login', $answer);
+
+        self::assertNotNull($contents);
+        self::assertStringNotContainsString('WEBAUTHN_PUBLIC_KEY_OPTIONS', $contents);
+        self::assertStringNotContainsString('gelöscht', $contents);
     }
 
     public function testLinkIsStoredHashedExpiresAndWorksOnce(): void

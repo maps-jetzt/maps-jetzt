@@ -55,11 +55,19 @@ final class PasskeyCeremony
 
     public function verifyLogin(Request $request): CredentialRecord
     {
-        return $this->verifier->forAssertion($this->host)
+        $record = $this->verifier->forAssertion($this->host)
             ->withAllowedOrigins([$this->origin()])
             ->withScope(self::SCOPE_LOGIN)
             ->verify($request)
             ->credentialRecord;
+
+        // Die verbrauchte Aufgabe sofort aus der Sitzungsdatei streichen. Sonst löscht der Wechsel der Sitzungskennung
+        // die Datei, ohne sie vorher zu schreiben, und gleichzeitige Anfragen, die auf sie warten, lesen darin noch die
+        // Aufgabe. Eine leere Sitzung würde ebenso nur gelöscht, deshalb der Eintrag.
+        $request->getSession()->set(self::SCOPE_LOGIN, true);
+        $request->getSession()->save();
+
+        return $record;
     }
 
     public function registrationOptions(Request $request): JsonResponse
