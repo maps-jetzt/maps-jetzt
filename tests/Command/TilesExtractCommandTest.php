@@ -291,11 +291,16 @@ class TilesExtractCommandTest extends TestCase
             $requested[] = $url;
 
             return new MockResponse(self::FILES_TXT);
-        }), 'https://btrfs.example.test/files.txt');
+        }), 'https://btrfs.example.test/files.txt', $this->dir);
 
         // Der neueste Stand mit fertigem PMTiles-Archiv; 20270103 hat erst das Btrfs-Abbild.
         self::assertSame('https://btrfs.example.test/areas/planet/20261227_080001_pt/tiles.pmtiles', $planet->latest());
         self::assertSame(['https://btrfs.example.test/files.txt'], $requested);
+
+        // Der Stand bleibt für den Adminbereich liegen; der liest ihn ohne Netz.
+        self::assertSame('20261227_080001_pt', $planet->lastKnown()['version']);
+        self::assertEqualsWithDelta(time(), $planet->lastKnown()['checked_at'], 5);
+        self::assertCount(1, $requested);
 
         $tester = new CommandTester(new TilesLatestCommand($planet));
         $tester->execute([]);
@@ -309,17 +314,26 @@ class TilesExtractCommandTest extends TestCase
 
         self::assertSame(1, $tester->getStatusCode());
         self::assertStringContainsString('fake-pmtiles extract https://btrfs.example.test/areas/planet/20261227_080001_pt/tiles.pmtiles ', $tester->getDisplay());
-        self::assertSame([], $this->leftovers());
+        self::assertSame([PlanetLocator::FILE], $this->leftovers());
+    }
+
+    public function testLatestStillAnswersWhenItCannotBeRemembered(): void
+    {
+        $planet = new PlanetLocator(new MockHttpClient(new MockResponse(self::FILES_TXT)), 'https://btrfs.example.test/files.txt', $this->dir . '/gibtsnicht');
+
+        self::assertStringContainsString('20261227_080001_pt', $planet->latest());
+        self::assertNull($planet->lastKnown());
     }
 
     public function testUnreachableFileIndexFailsCleanly(): void
     {
-        $planet = new PlanetLocator(new MockHttpClient(new MockResponse('', ['http_code' => 500])), 'https://btrfs.example.test/files.txt');
+        $planet = new PlanetLocator(new MockHttpClient(new MockResponse('', ['http_code' => 500])), 'https://btrfs.example.test/files.txt', $this->dir);
         $tester = new CommandTester(new TilesLatestCommand($planet));
 
         self::assertSame(1, $tester->execute([]));
+        self::assertNull($planet->lastKnown());
 
-        $planet = new PlanetLocator(new MockHttpClient(new MockResponse("areas/monaco/20261227_080001_pt/tiles.pmtiles\n")), 'https://btrfs.example.test/files.txt');
+        $planet = new PlanetLocator(new MockHttpClient(new MockResponse("areas/monaco/20261227_080001_pt/tiles.pmtiles\n")), 'https://btrfs.example.test/files.txt', $this->dir);
         $this->expectException(\RuntimeException::class);
         $planet->latest();
     }
@@ -328,7 +342,7 @@ class TilesExtractCommandTest extends TestCase
     {
         $command = new TilesExtractCommand(
             new TileIndexBuilder(new TileIndex($this->dir), $this->dir),
-            new PlanetLocator(new MockHttpClient(new MockResponse(self::FILES_TXT)), 'https://btrfs.example.test/files.txt'),
+            new PlanetLocator(new MockHttpClient(new MockResponse(self::FILES_TXT)), 'https://btrfs.example.test/files.txt', $this->dir),
             $this->dir,
             $binary,
             'latest',
