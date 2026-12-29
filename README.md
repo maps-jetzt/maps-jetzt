@@ -463,7 +463,7 @@ apc.shm_size=128M
 
 ### Tests
 
-The tile tests need neither a database server nor network (the statistics and admin tests use an SQLite file, so `pdo_sqlite` must be loaded): `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The admin tests go through registration and login with a passkey in software (`tests/Tiles/SoftwareAuthenticator.php`). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
+The tile tests need no database server (the statistics and admin tests use an SQLite file, so `pdo_sqlite` must be loaded), no network and no built assets: `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The admin tests go through registration and login with a passkey in software (`tests/Tiles/SoftwareAuthenticator.php`). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
 
 ## Project Structure
 
