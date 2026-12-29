@@ -9,6 +9,7 @@ use App\Service\Tiles\PmtilesReader;
 use App\Service\Tiles\TileExtractor;
 use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
+use App\Tests\Tiles\FakeDisk;
 use App\Tests\Tiles\TileFixtures;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -37,6 +38,7 @@ class TilesExtractCommandTest extends TestCase
 
     protected function setUp(): void
     {
+        FakeDisk::install();
         $this->dir = TileFixtures::tempDir();
         $this->sources = TileFixtures::tempDir();
 
@@ -48,6 +50,7 @@ class TilesExtractCommandTest extends TestCase
 
     protected function tearDown(): void
     {
+        FakeDisk::$free = [];
         TileFixtures::removeDir($this->dir);
         TileFixtures::removeDir($this->sources);
     }
@@ -287,6 +290,26 @@ class TilesExtractCommandTest extends TestCase
         self::assertSame($archive, file_get_contents($this->dir . '/city.pmtiles'));
     }
 
+    public function testTheOldArchiveCountsTowardsTheNeededSpace(): void
+    {
+        $this->extract($input = ['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'])->assertCommandIsSuccessful();
+        $size = filesize($this->dir . '/city.pmtiles');
+
+        FakeDisk::$free = [1.1 * $size];
+        self::assertStringContainsString('Not enough disk space', $this->extract($input)->getDisplay());
+        FakeDisk::$free = [1.3 * $size];
+        $this->extract($input)->assertCommandIsSuccessful();
+    }
+
+    public function testADiskFillingUpDuringTheExtractionStopsIt(): void
+    {
+        FakeDisk::$free = [2000.0, 500.0];
+        $tester = $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/hang/tiles.pmtiles'], diskReserve: 1000, silenceLimit: 5);
+
+        self::assertStringContainsString('Not enough disk space', $tester->getDisplay());
+        self::assertSame([], $this->files());
+    }
+
     public function testAHangingBinaryIsStopped(): void
     {
         $started = time();
@@ -299,18 +322,57 @@ class TilesExtractCommandTest extends TestCase
     }
 
     /**
-     * Stirbt nur PHP, läuft go-pmtiles weiter. Es hat die Sperre geerbt, ein zweiter Ausschnitt wartet also auf sein Ende.
+     * Stirbt nur PHP, läuft go-pmtiles weiter – bei stockendem Download ohne Ende. Der nächste Lauf beendet es.
      */
-    public function testTheLockOutlivesPhpAsLongAsTheBinaryRuns(): void
+    public function testAnOrphanedBinaryIsStoppedByTheNextRun(): void
     {
-        $extractor = new TileExtractor($this->dir, self::FAKE_BINARY);
-        $lock = $extractor->lock('.extract.lock');
-        $child = proc_open(['sleep', '30'], [], $pipes);
-        fclose($lock);
-        self::assertNull($extractor->lock('.extract.lock'));
+        $code = <<<'PHP'
+            require $argv[1];
+            $extractor = new App\Service\Tiles\TileExtractor($argv[2], $argv[3], 0);
+            $queue = $extractor->lock('.queue.lock');
+            $extractor->extract($argv[4], ['slug' => 'city', 'name' => 'Stadt', 'kind' => 'area', 'bbox' => [9.95, 53.5, 10.05, 53.56], 'minzoom' => null, 'maxzoom' => null, 'criticalmass' => null], static function (string $text): void { echo $text; });
+            PHP;
+        $php = proc_open([\PHP_BINARY, '-r', $code, \dirname(__DIR__, 2) . '/vendor/autoload.php', $this->dir, self::FAKE_BINARY, $this->sources . '/hang/tiles.pmtiles'], [1 => ['pipe', 'w']], $pipes);
+        // Die erste Ausgabe des Skripts: es läuft und schweigt ab jetzt.
+        self::assertStringContainsString('fake-pmtiles', fgets($pipes[1]));
+        usleep(200_000);
+        proc_terminate($php, 9);
+        proc_close($php);
 
-        proc_terminate($child, 9);
-        proc_close($child);
+        $extractor = new TileExtractor($this->dir, self::FAKE_BINARY, 0);
+        self::assertNotNull($extractor->lock('.queue.lock'), 'die Warteschlange ist sofort wieder frei');
+        // Das Skript ist durch "exec" zu "sleep" geworden und lebt noch.
+        $orphan = (int) file_get_contents($this->dir . '/.pmtiles.lock');
+        self::assertTrue(posix_kill($orphan, 0));
+
+        $started = time();
+        $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'])->assertCommandIsSuccessful();
+        self::assertLessThan(5, time() - $started);
+        self::assertFalse(posix_kill($orphan, 0));
+    }
+
+    public function testOnlyOneExtractionRunsAtATime(): void
+    {
+        $input = ['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'];
+        // Ein fremder Lauf hält die Sperre noch gut eine Sekunde.
+        $lock = fopen($this->dir . '/.extract.lock', 'c');
+        flock($lock, \LOCK_EX);
+        $other = proc_open(['sleep', '1.5'], [], $pipes);
+        fclose($lock);
+
+        $tester = $this->extract($input);
+        $tester->assertCommandIsSuccessful($tester->getDisplay());
+        self::assertStringStartsWith('Waiting for another extraction', $tester->getDisplay());
+        self::assertFalse(proc_get_status($other)['running']);
+        proc_close($other);
+
+        // Und während des Ausschneidens kommt kein anderer an sie heran.
+        $extractor = new TileExtractor($this->dir, self::FAKE_BINARY, 0);
+        $seen = [];
+        $extractor->extract($input['--source'], ['slug' => 'city', 'name' => 'Stadt', 'kind' => 'area', 'bbox' => [9.95, 53.5, 10.05, 53.56], 'minzoom' => null, 'maxzoom' => null, 'criticalmass' => null], static function () use ($extractor, &$seen): void {
+            $seen[] = $extractor->lock('.extract.lock');
+        });
+        self::assertSame([null], array_unique($seen));
         self::assertNotNull($extractor->lock('.extract.lock'));
     }
 
@@ -405,10 +467,10 @@ class TilesExtractCommandTest extends TestCase
     }
 
     /**
-     * @return list<string> alles im Verzeichnis außer der Sperrdatei, die immer liegen bleibt
+     * @return list<string> alles im Verzeichnis außer den Sperrdateien, die immer liegen bleiben
      */
     private function files(): array
     {
-        return array_values(array_diff(array_map(basename(...), glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE) ?: []), ['.extract.lock']));
+        return array_values(array_diff(array_map(basename(...), glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE) ?: []), ['.extract.lock', '.pmtiles.lock', '.queue.lock']));
     }
 }

@@ -54,6 +54,8 @@ final class TileExtractor
         }
 
         try {
+            $binaryLock = $this->stopOrphan();
+
             // Ein abgeschossener Lauf (Signal, Cron-Zeitlimit) kommt nicht mehr zum Aufräumen und
             // ließe sonst bis zu einer Archivgröße liegen – bei jedem Abbruch unter neuem Namen.
             foreach (glob($this->dir . '/{.,}*.tmp', \GLOB_BRACE) ?: [] as $leftover) {
@@ -74,7 +76,7 @@ final class TileExtractor
                 }
             }
 
-            $this->runBinary($command, $progress);
+            $this->runBinary($command, $progress, $binaryLock);
 
             $reader = new PmtilesReader($temporary, useApcu: false);
             $header = $reader->header();
@@ -114,6 +116,11 @@ final class TileExtractor
             return $sidecar;
         } finally {
             @unlink($temporary);
+
+            if (isset($binaryLock)) {
+                fclose($binaryLock);
+            }
+
             fclose($lock);
         }
     }
@@ -132,7 +139,7 @@ final class TileExtractor
 
     /**
      * Gilt, solange der Prozess lebt und den Rückgabewert behält; nach einem Absturz ist die Sperre von selbst frei.
-     * Ein verwaistes go-pmtiles hat sie geerbt und hält sie, bis es an seiner nächsten Ausgabe scheitert.
+     * "e": go-pmtiles erbt sie nicht, denn es kann PHP überleben.
      *
      * @return resource|null null: jemand anders hat sie
      */
@@ -142,13 +149,47 @@ final class TileExtractor
             throw new \RuntimeException('Cannot create tile directory: ' . $this->dir);
         }
 
-        $lock = @fopen($this->dir . '/' . $name, 'c');
-
-        if (false === $lock) {
-            throw new \RuntimeException('Cannot write to: ' . $this->dir);
-        }
+        $lock = $this->open($name, 'ce');
 
         return flock($lock, $wait ? \LOCK_EX : \LOCK_EX | \LOCK_NB) ? $lock : null;
+    }
+
+    /**
+     * Stirbt nur PHP, läuft go-pmtiles weiter: bis zu seiner nächsten Ausgabe, bei stockendem Download also ohne Ende.
+     * Diese Sperre erbt es deshalb, und in der Datei steht seine Prozessnummer. Wer .extract.lock hat und
+     * diese hier belegt findet, hat ein verwaistes vor sich, auf dessen Ergebnis niemand mehr wartet.
+     *
+     * @return resource die Sperre für das nächste go-pmtiles
+     */
+    private function stopOrphan()
+    {
+        $lock = $this->open('.pmtiles.lock', 'c+');
+
+        for ($try = 0; !flock($lock, \LOCK_EX | \LOCK_NB); ++$try) {
+            $pid = (int) stream_get_contents($lock, offset: 0);
+
+            if (50 === $try) {
+                throw new \RuntimeException(\sprintf('A go-pmtiles left over from an aborted run cannot be stopped, please do so by hand (process %d).', $pid));
+            }
+
+            if (0 === $try && $pid > 1 && \function_exists('posix_kill')) {
+                posix_kill($pid, 9);
+            }
+
+            usleep(100_000);
+        }
+
+        ftruncate($lock, 0);
+
+        return $lock;
+    }
+
+    /**
+     * @return resource
+     */
+    private function open(string $name, string $mode)
+    {
+        return @fopen($this->dir . '/' . $name, $mode) ?: throw new \RuntimeException('Cannot write to: ' . $this->dir);
     }
 
     /**
@@ -188,8 +229,9 @@ final class TileExtractor
 
     /**
      * @param list<string> $command
+     * @param resource     $lock    siehe stopOrphan()
      */
-    private function runBinary(array $command, \Closure $progress): void
+    private function runBinary(array $command, \Closure $progress, $lock): void
     {
         $process = @proc_open($command, [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
 
@@ -197,6 +239,9 @@ final class TileExtractor
             throw new \RuntimeException('Cannot start go-pmtiles (PMTILES_BINARY): ' . $this->binary);
         }
 
+        fseek($lock, 0);
+        fwrite($lock, (string) proc_get_status($process)['pid']);
+        fflush($lock);
         stream_set_blocking($pipes[1], false);
         $tail = '';
         $heard = $checked = time();
