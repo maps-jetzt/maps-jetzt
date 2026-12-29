@@ -77,10 +77,12 @@ final class TileRequestImporter
      */
     private function import(string $file, array &$result): void
     {
+        // Eine liegengebliebene Datei ist schon versiegelt und so nicht lesbar.
+        @chmod($file, 0600);
         $handle = @fopen($file, 'r');
 
         // Wartet auf Anfragen, die gerade noch hineinschreiben. Nach dem Siegel ist der Inhalt endgültig.
-        if (false === $handle || !flock($handle, \LOCK_EX) || !@chmod($file, 0600 | TileRequestLog::SEALED)) {
+        if (false === $handle || !flock($handle, \LOCK_EX) || !@chmod($file, TileRequestLog::SEALED_MODE)) {
             throw new \RuntimeException('Cannot read and seal (run as the user PHP-FPM runs as): ' . $file);
         }
 

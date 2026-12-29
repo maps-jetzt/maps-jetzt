@@ -144,6 +144,22 @@ class TileStatisticsTest extends KernelTestCase
         self::assertSame(22, filesize($this->stats . '/' . TileRequestLog::FILE));
     }
 
+    /**
+     * "chmod -R 775 var" ist bei Symfony üblich und darf nicht wie das Siegel des Imports wirken.
+     */
+    public function testOrdinaryPermissionChangesDoNotStopCounting(): void
+    {
+        $file = $this->stats . '/' . TileRequestLog::FILE;
+        $this->log->append('hamburg', 14);
+
+        foreach ([0600, 0644, 0664, 0755, 0775, 0777] as $mode) {
+            chmod($file, $mode);
+            $this->log->append('hamburg', 14);
+        }
+
+        self::assertSame(7, $this->importer->flush()['requests']);
+    }
+
     public function testFailureInTheMiddleOfAFileRollsEverythingBack(): void
     {
         $this->connection->executeStatement("CREATE TRIGGER fail BEFORE INSERT ON tile_request_count WHEN NEW.area = 'berlin' BEGIN SELECT RAISE(ABORT, 'voll'); END");

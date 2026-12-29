@@ -21,8 +21,12 @@ final class TileRequestLog
     public const string UPSTREAM = '_upstream';
     /** Rund drei Millionen Anfragen. Läuft der Import nie, wächst die Datei bis hier und nicht weiter. */
     public const int MAX_BYTES = 64 * 1024 * 1024;
-    /** Dateirecht (Ausführen für den Besitzer) als Siegel: hier schreibt niemand mehr. Übersteht auch einen Absturz des Imports. */
-    public const int SEALED = 0100;
+    /**
+     * Dateirechte als Siegel: hier schreibt niemand mehr. Übersteht auch einen Absturz des Imports.
+     * Erkannt wird es am fehlenden Leserecht des Besitzers. Das kommt sonst nicht vor, und ein übliches
+     * "chmod -R 775 var" setzt es – ein Recht, das so ein Aufruf vergibt, sähe danach wie ein Siegel aus.
+     */
+    public const int SEALED_MODE = 0200;
 
     public function __construct(
         #[Autowire('%tiles.stats_dir%')]
@@ -51,7 +55,7 @@ final class TileRequestLog
             if (@flock($handle, \LOCK_SH | \LOCK_NB)) {
                 $stat = fstat($handle);
 
-                if (0 === ($stat['mode'] & self::SEALED)) {
+                if (0 !== ($stat['mode'] & 0400)) {
                     if ($stat['size'] < $this->maxBytes) {
                         @fwrite($handle, gmdate('Y-m-d') . " $zoom $area\n");
                     }
