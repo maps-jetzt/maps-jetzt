@@ -303,7 +303,7 @@ OpenFreeMap's tile URLs carry the version (`/planet/20261220_080001_pt/{z}/{x}/{
 
 ### Request statistics
 
-Which areas are worth refreshing more often, which cities are missing? Every tile request appends one line such as `2026-12-29 14 hamburg` to `TILES_STATS_DIR/requests.log`: day (UTC), zoom level, area. No IP address, user agent, referrer or tile coordinates are stored. `app:tiles:stats-flush` adds the lines up in the table `tile_request_count`, one row per day, area and zoom level.
+Which areas are worth refreshing more often, which cities are missing? Every answered tile request appends one line such as `2026-12-29 14 hamburg` to `TILES_STATS_DIR/requests.log`: day (UTC), zoom level, area. No IP address, user agent, referrer or tile coordinates are stored. `app:tiles:stats-flush` adds the lines up in the table `tile_request_count`, one row per day, area and zoom level.
 
 | Answer | Counted as |
 |---|---|
@@ -326,6 +326,7 @@ What the numbers do not show:
 
 - Tiles that the browser or a CDN takes from its cache never reach the server. Tiles are cacheable for a day, so the numbers say how often tiles were fetched, not how often they were looked at, and regular visitors are under-represented. Redirects are cacheable for only five minutes and therefore count higher in comparison.
 - Redirected requests are known per zoom level only, not by place. They show how much is missing, not which city.
+- Requests the client cancels while the tile is being sent are often missing: PHP ends the script when the connection is gone, before it counts. This happens when a map is panned or zoomed quickly, and mostly to large tiles.
 - Bots and visitors are not told apart.
 - Where areas overlap, only the one that answered is counted.
 
