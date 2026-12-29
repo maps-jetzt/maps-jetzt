@@ -318,6 +318,8 @@ Create the table once with `php bin/console doctrine:migrations:migrate`. If the
 */5 * * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:stats-flush > /dev/null
 ```
 
+Only the success message is discarded. Errors and warnings go to stderr, so cron mails them if `MAILTO` and a mail system are set up; otherwise redirect stderr to a log file (`2>> /path/to/file.log`).
+
 Put `TILES_STATS_DIR` on a local file system, outside the release directory if deployments replace `var/`, and not inside `TILES_DIR`: the web processes must be able to write here, and must not be able to write there.
 
 What the numbers do not show:
@@ -330,7 +332,7 @@ What the numbers do not show:
 How it behaves when something goes wrong:
 
 - Counting happens after the response has been sent (PHP-FPM). A directory that is not writable or a full disk costs statistics, never a tile, and is not logged.
-- If the cron job never runs, the log stops growing at 64 MB (about three million requests) and further requests are not counted; the next flush says so.
+- If the cron job never runs, the log stops growing at 64 MB (about three million requests) and further requests are not counted; the next flush warns about it.
 - If the flush fails or is killed, the file it was working on stays behind as `requests.<id>.log` and the next run finishes it first, without counting anything twice. While the database is down there is at most one such file next to the active log, so 128 MB in total.
 - A second flush at the same time steps aside. Unreadable lines are skipped and reported.
 

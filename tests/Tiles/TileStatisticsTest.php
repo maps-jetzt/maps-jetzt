@@ -321,8 +321,39 @@ class TileStatisticsTest extends KernelTestCase
 
         $flush = new CommandTester(new Application(self::$kernel)->find('app:tiles:stats-flush'));
 
-        self::assertSame(1, $flush->execute([]));
-        self::assertStringContainsString('next run will retry', $flush->getDisplay());
+        self::assertSame(1, $flush->execute([], ['capture_stderr_separately' => true]));
+        self::assertStringContainsString('next run will retry', $flush->getErrorOutput());
+        self::assertSame('', $flush->getDisplay());
+    }
+
+    /**
+     * Im Cron geht die Standardausgabe nach /dev/null; nur was auf stderr steht, wird zur Mail.
+     */
+    public function testFlushCommandWarnsOnStderrOnly(): void
+    {
+        mkdir($this->stats);
+        $file = $this->stats . '/' . TileRequestLog::FILE;
+        file_put_contents($file, "2026-12-28 14 hamburg\nkaputt\n");
+        $handle = fopen($file, 'r+');
+        ftruncate($handle, TileRequestLog::MAX_BYTES);
+        fclose($handle);
+
+        $flush = new CommandTester(new Application(self::$kernel)->find('app:tiles:stats-flush'));
+
+        self::assertSame(0, $flush->execute([], ['capture_stderr_separately' => true]));
+        self::assertStringContainsString('unreadable lines skipped', $flush->getErrorOutput());
+        self::assertStringContainsString('size limit', $flush->getErrorOutput());
+        self::assertSame("1 requests counted.\n", $flush->getDisplay(true));
+
+        // Ohne Auffälligkeiten bleibt stderr leer, sonst käme alle fünf Minuten eine Mail.
+        $flush->execute([], ['capture_stderr_separately' => true]);
+        self::assertSame('', $flush->getErrorOutput());
+
+        $lock = fopen($this->stats . '/flush.lock', 'c');
+        flock($lock, \LOCK_EX);
+        self::assertSame(0, $flush->execute([], ['capture_stderr_separately' => true]));
+        self::assertStringContainsString('still running', $flush->getErrorOutput());
+        fclose($lock);
     }
 
     private function createTable(): void
