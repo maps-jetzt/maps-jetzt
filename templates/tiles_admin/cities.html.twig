@@ -47,7 +47,7 @@
                     </thead>
                     <tbody>
                     {% for city in cities %}
-                        {% set job = city.mirrored is null ? null : jobs[city.area]|default(null) %}
+                        {% set job = city.mirrored is null and not archives[city.id] ? null : jobs[city.area]|default(null) %}
                         <tr>
                             <td><input type="checkbox" class="form-check-input" name="ids[]" value="{{ city.id }}" id="city-{{ city.id }}" aria-label="{{ city.name }}" data-check-all-target="one" data-action="check-all#update"></td>
                             <th scope="row" class="name">

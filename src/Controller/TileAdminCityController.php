@@ -130,7 +130,8 @@ class TileAdminCityController extends AbstractController
             'city' => $city,
             'bbox' => $bbox,
             'refusal' => $refusal,
-            'job' => null === $city->isMirrored() ? null : $this->queue->find($city->getArea()),
+            // Ohne das eine und das andere gehört ein Gebiet dieses Namens jemand anderem.
+            'job' => null === $city->isMirrored() && !$archive ? null : $this->queue->find($city->getArea()),
             'size' => $archive ? (int) filesize($index->archivePath($city->getArea())) : null,
             'sidecar' => $archive ? $builder->readSidecar($city->getArea()) : null,
         ]);

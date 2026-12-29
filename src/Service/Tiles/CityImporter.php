@@ -16,7 +16,10 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  */
 final class CityImporter
 {
-    private const int MAX_BYTES = 20 << 20;
+    /** 743 Städte sind 240 KB. Als PHP-Array kann das Sechzigfache daraus werden, und das muss in memory_limit passen. */
+    private const int MAX_BYTES = 1 << 20;
+    /** So viele Stellen nehmen die Adressen im Adminbereich. */
+    private const int MAX_ID = 999_999_999;
 
     public function __construct(
         private readonly HttpClientInterface $httpClient,
@@ -34,24 +37,40 @@ final class CityImporter
      */
     public function import(bool $force = false): array
     {
-        $entries = $this->httpClient->request('GET', $this->url, [
+        $response = $this->httpClient->request('GET', $this->url, [
             'headers' => ['User-Agent' => 'tile-mirror/1.0', 'Accept' => 'application/json'],
             'timeout' => 15,
             'max_duration' => 45,
             'max_redirects' => 3,
-            'on_progress' => static function (int $loaded): void {
-                if ($loaded > self::MAX_BYTES) {
-                    throw new \RuntimeException('The city list is too large.');
-                }
-            },
-        ])->toArray();
+            'buffer' => false,
+        ]);
+        // Wirft bei einem Fehlerstatus.
+        $response->getHeaders();
+        $json = '';
+
+        // Stückweise und ausgepackt gezählt: aus wenigen KB gzip können hunderte MB werden.
+        foreach ($this->httpClient->stream($response) as $chunk) {
+            $json .= $chunk->getContent();
+
+            if (\strlen($json) > self::MAX_BYTES) {
+                $response->cancel();
+
+                throw new \RuntimeException('The city list is too large.');
+            }
+        }
+
+        $entries = json_decode($json, true);
+
+        if (!\is_array($entries)) {
+            throw new \RuntimeException('The answer is not a JSON list.');
+        }
 
         $valid = [];
         $skipped = [];
 
         foreach ($entries as $entry) {
             $id = \is_array($entry) ? $entry['id'] ?? null : null;
-            $id = \is_int($id) && $id > 0 && $id <= 2147483647 ? $id : null;
+            $id = \is_int($id) && $id > 0 && $id <= self::MAX_ID ? $id : null;
             $data = null === $id ? null : self::read($entry);
 
             if (null !== $data) {

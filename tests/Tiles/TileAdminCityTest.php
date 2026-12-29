@@ -2,6 +2,7 @@
 
 namespace App\Tests\Tiles;
 
+use App\Command\TilesCitiesCommand;
 use App\Entity\TileAdminInvitation;
 use App\Entity\TileAdminPasskey;
 use App\Entity\TileCity;
@@ -19,8 +20,10 @@ use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -80,7 +83,8 @@ class TileAdminCityTest extends WebTestCase
             self::entry(6, 'Lulea', 'lulea', 1.0, 1.0),
             self::entry(7, "<script>alert(1)</script>\n\u{202E}", '../../etc/passwd', 200, 'x', -5, '<b>'),
             self::entry(8, '???', '???', 1, 1),
-            // Unbrauchbar.
+            // Unbrauchbar. Neunstellig ist das Längste, was die Adressen im Adminbereich nehmen.
+            self::entry(1_000_000_000, 'Zu groß', 'zu-gross', 1, 1),
             self::entry(0, 'Null', 'null', 1, 1),
             ['id' => '9', 'name' => 'Text'],
             ['id' => 10, 'name' => ['x'], 'main_slug' => ['slug' => 'x']],
@@ -89,7 +93,7 @@ class TileAdminCityTest extends WebTestCase
             null,
         ]);
 
-        self::assertSame(['total' => 8, 'new' => 8, 'missing' => 0, 'skipped' => 6], $result);
+        self::assertSame(['total' => 8, 'new' => 8, 'missing' => 0, 'skipped' => 7], $result);
         self::assertSame([1 => 'hamburg', 242 => 'new-york', 3 => 'lulea', 4 => 'antibes', 5 => 'ohne', 6 => 'lulea-6', 7 => 'etc-passwd', 8 => 'city'], array_map(static fn (TileCity $city): string => $city->getArea(), $this->all()));
         self::assertSame([30, 30, 15], [$this->city(1)->getEffectiveRadius(), $this->city(242)->getEffectiveRadius(), $this->city(3)->getEffectiveRadius()]);
         self::assertNull($this->city(4)->getLatitude(), '0/0 ist keine Lage');
@@ -159,6 +163,7 @@ class TileAdminCityTest extends WebTestCase
         yield 'Fehlerobjekt' => [new MockResponse('{"error":{"id":1,"name":"x","main_slug":{"slug":"x"}}}')];
         yield 'nur eine von fünf' => [new MockResponse(json_encode([self::entry(1, 'Stadt 1', 'stadt-1', 50.0, 10.0)]))];
         yield 'lauter andere' => [new MockResponse(json_encode(array_map(static fn (int $id): array => self::entry($id, "Fremd $id", "fremd-$id", 50.0, 10.0), range(100, 110))))];
+        yield 'zu groß' => [new MockResponse(json_encode(array_map(static fn (int $id): array => self::entry($id, "Stadt $id", "stadt-$id", 50.0, 10.0), range(1, 5))) . str_repeat(' ', 1 << 20))];
         yield 'keine Verbindung' => [new MockResponse('', ['error' => 'host unreachable'])];
     }
 
@@ -239,7 +244,9 @@ class TileAdminCityTest extends WebTestCase
 
         TileFixtures::copyTo($this->dir, ['city']);
         rename($this->dir . '/city.pmtiles', $this->dir . '/kiel.pmtiles');
-        rename($this->dir . '/city.json', $this->dir . '/kiel.json');
+        $sidecar = json_decode(file_get_contents($this->dir . '/city.json'), true);
+        file_put_contents($this->dir . '/kiel.json', json_encode(['criticalmass' => ['id' => 2, 'slug' => 'kiel']] + $sidecar));
+        unlink($this->dir . '/city.json');
         $crawler = $this->choose([2], 'Abwählen');
         self::assertStringContainsString('werden weiter ausgeliefert', $crawler->filter('.alert-success')->text());
         self::assertSame(['hamburg'], array_keys($this->queue()->all()), 'der wartende Auftrag ist weg');
@@ -257,8 +264,64 @@ class TileAdminCityTest extends WebTestCase
         self::assertFileExists($this->dir . '/kiel.pmtiles');
 
         // Eine gewählte Stadt behält ihr Archiv.
+        copy($this->dir . '/kiel.pmtiles', $this->dir . '/hamburg.pmtiles');
         $this->client->request('POST', '/admin/cities/1/delete-archive', ['_token' => $form['_token']->getValue(), 'confirm' => '1']);
         self::assertSame(TileQueue::EXTRACT, $this->queue()->find('hamburg')['action']);
+    }
+
+    public function testDeletingTheArchiveOfANeverChosenCityShowsTheJob(): void
+    {
+        $this->import([self::entry(1, 'Hamburg', 'hamburg', 53.55, 10.0), self::entry(2, 'Region', 'region', 53.55, 10.0)]);
+        TileFixtures::copyTo($this->dir, ['region']);
+        copy($this->dir . '/region.pmtiles', $this->dir . '/hamburg.pmtiles');
+        file_put_contents($this->dir . '/hamburg.json', json_encode(['criticalmass' => ['id' => 1, 'slug' => 'hamburg']] + json_decode(file_get_contents($this->dir . '/region.json'), true)));
+
+        $form = $this->client->request('GET', '/admin/cities/1')->selectButton('Archiv löschen')->form();
+        $form['confirm']->tick();
+        $this->client->submit($form);
+        self::assertStringContainsString('wartet Löschen', $this->client->followRedirect()->filter('dl')->text());
+
+        // Das Gebiet gleichen Namens gehört nicht der Stadt, sein Auftrag also auch nicht.
+        $this->queue()->request('region', self::VERSION);
+        self::assertStringNotContainsString('wartet', $this->client->request('GET', '/admin/cities/2')->filter('dl')->text());
+
+        $rows = $this->client->request('GET', '/admin/cities')->filter('tbody tr');
+        self::assertStringContainsString('wartet', $rows->eq(0)->text());
+        self::assertStringNotContainsString('wartet', $rows->eq(1)->text());
+    }
+
+    #[TestWith([500_000, 15])]
+    #[TestWith([500_001, 30])]
+    #[TestWith([null, 15])]
+    public function testDefaultRadius(?int $population, int $radius): void
+    {
+        $city = new TileCity(1, 'x', 0);
+        $city->update(['name' => 'X', 'slug' => 'x', 'latitude' => 1.0, 'longitude' => 1.0, 'population' => $population, 'timezone' => null], 0);
+
+        self::assertSame($radius, $city->getEffectiveRadius());
+    }
+
+    public function testTheCommandTellsCronWhetherItWorked(): void
+    {
+        $list = static fn (int $count): MockResponse => new MockResponse(json_encode(array_map(static fn (int $id): array => self::entry($id, "Stadt $id", "stadt-$id", 50.0, 10.0), range(1, $count))));
+        $run = function (MockResponse $response, array $options = []): CommandTester {
+            $tester = new CommandTester(new TilesCitiesCommand($this->importer($response)));
+            $tester->execute($options);
+
+            return $tester;
+        };
+
+        $tester = $run($list(5));
+        $tester->assertCommandIsSuccessful($tester->getDisplay());
+        self::assertSame(1, $run(new MockResponse('', ['http_code' => 503]))->getStatusCode());
+        $tester = $run($list(1));
+        self::assertSame(1, $tester->getStatusCode());
+        self::assertStringContainsString('--force', $tester->getDisplay());
+        // Ein Fehler in der Transaktion schließt den EntityManager; der nächste Aufruf wäre ein neuer Prozess.
+        self::getContainer()->get('doctrine')->resetManager();
+        $tester = $run($list(1), ['--force' => true]);
+        $tester->assertCommandIsSuccessful();
+        self::assertStringContainsString('4 known ones are missing', $tester->getDisplay());
     }
 
     public function testRadius(): void
@@ -332,7 +395,14 @@ class TileAdminCityTest extends WebTestCase
         self::assertResponseRedirects('/admin?sort=name');
         self::assertSame(['waiting', self::VERSION], [$this->queue()->find('region')['status'], $this->queue()->find('region')['version']]);
 
-        $this->client->submit($this->client->followRedirect()->selectButton('Alle veralteten aktualisieren (1)')->form());
+        // Ist das Verzeichnis inzwischen nicht mehr eingehängt, wird nichts angefordert.
+        $form = $this->client->followRedirect()->selectButton('Alle veralteten aktualisieren (1)')->form();
+        rename($this->dir . '/' . TileIndex::FILE, $this->dir . '/weg');
+        $this->client->submit($form);
+        self::assertSame(['region'], array_keys($this->queue()->all()));
+        rename($this->dir . '/weg', $this->dir . '/' . TileIndex::FILE);
+
+        $this->client->submit($form);
         self::assertSame(['region', 'world'], array_keys($this->queue()->all()));
 
         // Letzter Fehler und stehende Warteschlange sind zu sehen.

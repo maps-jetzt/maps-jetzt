@@ -38,7 +38,6 @@ class TilesExtractCommandTest extends TestCase
 
     protected function setUp(): void
     {
-        FakeDisk::install();
         $this->dir = TileFixtures::tempDir();
         $this->sources = TileFixtures::tempDir();
 
