@@ -498,6 +498,43 @@ class TileAdminTest extends WebTestCase
     }
 
     /**
+     * Fällt das ganze Verzeichnis aus, sähen die Gebiete sonst wie absichtlich gelöscht aus.
+     */
+    public function testOverviewWarnsWhenTheTilesDirectoryIsUnusable(): void
+    {
+        TileFixtures::copyTo($this->dir, ['city']);
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
+        $this->logIn($this->register($this->invite()));
+        self::assertCount(0, $this->client->request('GET', '/admin')->filter('.alert-danger'));
+
+        $empty = $this->dir . '/leer';
+        mkdir($empty);
+        $useDir = function (string $dir): Crawler {
+            self::ensureKernelShutdown();
+            TileFixtures::setEnv(['TILES_DIR' => $dir]);
+            $cookies = $this->client->getCookieJar();
+            $this->client = static::createClient([], ['HTTP_HOST' => self::HOST, 'HTTPS' => 'on']);
+            $this->client->getCookieJar()->updateFromSetCookie(array_map(strval(...), $cookies->all()), self::ORIGIN);
+
+            return $this->client->request('GET', '/admin');
+        };
+
+        // Frisch eingerichtet: leeres Verzeichnis, keine Anfragen. Kein Grund zur Warnung.
+        $crawler = $useDir($empty);
+        self::assertCount(0, $crawler->filter('.alert-danger'));
+        self::assertStringContainsString('Es gibt noch keine Gebiete', $crawler->text());
+
+        $crawler = $useDir($this->dir . '/fehlt');
+        self::assertStringContainsString('fehlt oder ist für den Webserver nicht lesbar', $crawler->filter('.alert-danger')->text());
+        self::assertStringNotContainsString('Es gibt noch keine Gebiete', $crawler->text());
+        self::assertStringNotContainsString('Noch nie geprüft', $crawler->text());
+
+        // Nicht eingehängt: nur der leere Einhängepunkt ist da.
+        $this->requests(1, 'city', 30);
+        self::assertStringContainsString('liegt kein Index', $useDir($empty)->filter('.alert-danger')->text());
+    }
+
+    /**
      * Beim Entwickeln: anderer Host, http und Port. Eine Änderung gilt sofort, ohne cache:clear.
      */
     public function testHostAndOriginAreConfigurable(): void

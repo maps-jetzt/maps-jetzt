@@ -28,7 +28,7 @@ final class TileAreaOverview
     }
 
     /**
-     * @return array{areas: list<array{slug: string, name: string, kind: string, version: string, date: ?\DateTimeImmutable, days: ?int, size: ?int, week: int, month: int, status: string}>, redirected: array{week: int, month: int}, total: array{week: int, month: int}, planet: array{version: string, date: ?\DateTimeImmutable, checked_at: int}|null}
+     * @return array{areas: list<array{slug: string, name: string, kind: string, version: string, date: ?\DateTimeImmutable, days: ?int, size: ?int, week: int, month: int, status: string}>, unusable: ?string, redirected: array{week: int, month: int}, total: array{week: int, month: int}, planet: array{version: string, date: ?\DateTimeImmutable, checked_at: int}|null}
      */
     public function build(string $sort): array
     {
@@ -62,6 +62,12 @@ final class TileAreaOverview
 
         return [
             'areas' => $areas,
+            // Dann liefert der Spiegel gar nichts aus, und nicht die einzelnen Gebiete sind das Problem.
+            'unusable' => match (true) {
+                !is_dir($this->dir) || !is_readable($this->dir) || !is_executable($this->dir) => 'directory',
+                [] !== $areas && !is_file($this->dir . '/' . TileIndex::FILE) => 'index',
+                default => null,
+            },
             'redirected' => ['week' => $week[TileRequestLog::UPSTREAM] ?? 0, 'month' => $month[TileRequestLog::UPSTREAM] ?? 0],
             'total' => ['week' => array_sum($week), 'month' => array_sum($month)],
             'planet' => null === $planet ? null : $planet + ['date' => self::date($planet['version'])],

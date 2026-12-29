@@ -357,6 +357,8 @@ Measured on the development machine (macOS, PHP-FPM behind Caddy, `APP_ENV=prod`
 | Archiv beschädigt | the archive is unreadable, truncated or in an unsupported format; `app:tiles:index` names the reason |
 | entfernt | only the statistics still know the area |
 
+If `TILES_DIR` is missing, not readable for the web server or has no index, for example because the volume is not mounted, a warning above the table says so. The table is then not reliable: areas that only the statistics know show up as "entfernt".
+
 The page never asks OpenFreeMap. It shows what the last successful `app:tiles:latest` (or an `app:tiles:extract` from `latest`) left in `_planet.json`, and says so when that is more than two days old. Run it daily from the crontab of the user who may write to `TILES_DIR`:
 
 ```cron

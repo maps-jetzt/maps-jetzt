@@ -18,6 +18,17 @@
 {% block content %}
     <h1 class="h3">Gebiete</h1>
 
+    {% if unusable %}
+        <div class="alert alert-danger" role="alert">
+            {% if unusable == 'directory' %}
+                Das Kachelverzeichnis (TILES_DIR) fehlt oder ist für den Webserver nicht lesbar.
+            {% else %}
+                Im Kachelverzeichnis (TILES_DIR) liegt kein Index. Ist es das richtige, ist es eingehängt? Den Index baut app:tiles:index.
+            {% endif %}
+            Zurzeit wird keine Kachel von hier ausgeliefert, und die Angaben zu Planet-Stand, Größe und Status sind nicht verlässlich.
+        </div>
+    {% endif %}
+
     <div class="row g-3 mb-3">
         <div class="col-md-6">
             <div class="card h-100"><div class="card-body">
@@ -30,7 +41,7 @@
                     {% endif %}
                 {% else %}
                     <div class="h4 mb-1">unbekannt</div>
-                    <div class="small text-body-secondary">Noch nie geprüft. Das macht app:tiles:latest, am besten täglich im Cron.</div>
+                    {% if not unusable %}<div class="small text-body-secondary">Noch nie geprüft. Das macht app:tiles:latest, am besten täglich im Cron.</div>{% endif %}
                 {% endif %}
             </div></div>
         </div>
@@ -45,7 +56,9 @@
         </div>
     </div>
 
-    {% if areas is empty %}
+    {% if areas is empty and unusable %}
+        <p>Kein Gebiet bekannt.</p>
+    {% elseif areas is empty %}
         <p>Es gibt noch keine Gebiete. Das erste schneidet app:tiles:extract aus.</p>
     {% else %}
         <table class="table align-middle areas">
