@@ -221,7 +221,7 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 | `TILES_DIR` | `var/tiles` | Archives, sidecars, index, upstream template |
 | `TILES_STATS_DIR` | `var/tiles-stats` | Request log, see [Request statistics](#request-statistics). Must be writable by the PHP-FPM user |
 | `TILES_SOURCE` | `latest` | Planet archive (URL or path) for `app:tiles:extract`; `latest` resolves the newest version. The [queue](#cities-and-the-queue) ignores it |
-| `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
+| `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary. Use an absolute path: cron usually searches only `/usr/bin:/bin` |
 | `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
 
 `TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table), `_upstream.json` (redirect target) and `_planet.json` (newest planet version at the last lookup). Put it outside the release directory if deployments replace `var/`. Only the deploy user should be able to write there: `_index.php` is PHP code that every tile request includes.
@@ -292,7 +292,7 @@ php bin/console app:tiles:admin-link
 
 `app:tiles:extract` runs `pmtiles extract`, which fetches only the needed byte ranges of the planet archive. The result is written next to the current archive, checked (header, every directory, tile count, file length) and only then renamed into place, followed by the sidecar and the index. If the download fails or the result is incomplete, the previous archive stays untouched. Slugs must match `[a-z0-9-]+`.
 
-A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles ends at its next progress output.
+A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles ends at its next progress output; if its download has stalled and it prints nothing, the next extraction stops it.
 
 Only one extraction runs at a time, whether it was started by hand or by the queue; a second one waits. Before and during an extraction 1 GB of disk space has to stay free (plus 1.2 times the size of the archive that is being replaced at the start), otherwise it is aborted. If go-pmtiles prints nothing for 15 minutes, it is stopped.
 
@@ -387,19 +387,20 @@ A city's area is the bounding box around a circle of 15 km, or 30 km above 500,0
 |---|---|
 | Spiegeln (choose) | the archive is requested; its name is the city's slug reduced to `[a-z0-9-]`. An existing archive with that name is taken over only if its sidecar names this city, otherwise the city gets a name with its id appended |
 | Abwählen (drop) | the archive stays and is still served, but no longer refreshed with all others |
-| Archiv löschen (delete) | only for dropped cities, one at a time, with a confirmation |
+| Archiv löschen (delete) | only for cities that are not chosen, one at a time, with a confirmation |
 | Change the radius | a chosen city is extracted again |
+| Any of these while the area is being worked on | choosing, deleting, refreshing and a new radius are refused, try again afterwards. A dropped city's running extraction may finish, but is not retried |
 | Aktualisieren (refresh) | requests this area |
 | Alle veralteten aktualisieren | requests every outdated area, and chosen cities whose archive is missing, damaged or failed. Dropped cities are left out |
 
 The web server only writes requests into the table `tile_job`; it neither runs go-pmtiles nor needs write access to `TILES_DIR`. `app:tiles:work` does the work, one area after the other, and ends when nothing is due. A second worker steps aside. There is one row per area, so an area cannot be queued twice.
 
-- **Failure**: the previous archive stays in service. The job is tried three times, after 10 minutes and again after an hour, then it is "gescheitert"; the overview shows the last error. Requesting it again starts over.
-- **Crash or reboot**: the next worker finds the abandoned job and repeats it. The interrupted attempt counts.
+- **Failure**: the previous archive stays in service. The job is tried three times, after 10 minutes and again after an hour, then it is "gescheitert"; the overview shows the last error. If OpenFreeMap does not answer or lists no planet version, that costs no attempt: the worker stops and the next run asks again. Requesting it again starts over.
+- **Crash or reboot**: the next worker finds the abandoned job and repeats it. The interrupted attempt counts. If no cron job runs any more, the overview says so: after 15 minutes for a waiting job, after three hours for one that was running.
 - **Planet version**: jobs are pinned to the newest version known when they were requested, so a round has one version. If OpenFreeMap has removed it by the time a job runs, all remaining jobs of that version move to the newest one, and the worker says so. Areas finished before that show up as outdated.
 - **Areas without a city** (Germany, the world, anything cut by hand) are refreshed with name, kind, bounding box and zoom range from their sidecar. That is impossible without a sidecar, with an incomplete one, and for areas cut by `--region`, because the sidecar does not contain the polygon; the overview says so, and `app:tiles:extract` remains the way.
-- **Index**: rebuilt after the first area, then at most every ten minutes and at the end (see above for the reason).
-- If `TILES_DIR` has no index although areas were extracted before, worker and refresh stop: the volume is probably not mounted.
+- **Index**: rebuilt after the first area, then at most every ten minutes and at the end (see above for the reason). If a run dies before that, `.unindexed` in `TILES_DIR` makes the next one do it.
+- If `TILES_DIR` has no index, worker and refresh stop: the volume is probably not mounted. On a new server the index comes with the world map (step 5 below), or from `app:tiles:index`.
 
 Crontab of the user who may write to `TILES_DIR`:
 
@@ -427,7 +428,7 @@ Expect about 20 MB for a small city and 75 MB for a large one: some 3 GB for 100
 
 #### Setup
 
-From an empty system to mirrored cities: install [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) (`PMTILES_BINARY`), create `TILES_DIR` as the user who will run the cron jobs, readable for the web server, then follow the steps.
+From an empty system to mirrored cities: install [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) and put its absolute path into `PMTILES_BINARY` (cron does not search `/usr/local/bin`), create `TILES_DIR` as the user who will run the cron jobs, readable for the web server, then follow the steps.
 
 1. Create the tables: `php bin/console doctrine:migrations:migrate`. If the other tables were created by hand, run only `Version20261229120000` (statistics), `Version20261229180000` (passkeys) and `Version20261229210000` (cities and queue), each with `php bin/console doctrine:migrations:execute --up 'DoctrineMigrations\Version...'`. The overview needs all of them, so migrate before the new code serves requests.
 2. Build the assets (`npm run build`); `/build` must be reachable on the tiles host.
@@ -439,7 +440,7 @@ From an empty system to mirrored cities: install [go-pmtiles](https://github.com
 
    The link is valid once, for 15 minutes, and voids any earlier one. Only a hash of its token is stored, and the token is behind the `#`, so it does not show up in access logs. Do not send the link through channels others can read: whoever opens it first gets in.
 4. Log in and add a second passkey on another device under "Passkeys" (or with another link). The last passkey cannot be removed.
-5. On the server, cut the world map for the low zoom levels: `php bin/console app:tiles:extract world --kind=base --name=World`. This also notes the newest planet version.
+5. On the server, cut the world map for the low zoom levels: `php bin/console app:tiles:extract world --kind=base --name=World`. This also creates the index, without which the queue does not start, and notes the newest planet version.
 6. Set up the cron jobs: `app:tiles:work` from [Cities and the queue](#cities-and-the-queue), `app:tiles:upstream` hourly, `app:tiles:stats-flush` every five minutes, and `app:tiles:refresh` or `app:tiles:latest` daily.
 7. In the admin area open "Städte", fetch the cities, tick the ones you want and choose "Spiegeln". The overview shows how the queue gets on.
 
