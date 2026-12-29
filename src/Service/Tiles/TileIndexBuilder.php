@@ -45,46 +45,11 @@ final class TileIndexBuilder
             }
 
             try {
-                $reader = new PmtilesReader($file, useApcu: false);
-                $header = $reader->header();
-                $metadata = $reader->metadata();
-
-                // Die Auslieferung reicht die gepackten Bytes durch; etwas anderes als gzip liefert OpenFreeMap nicht.
-                if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
-                    throw new \RuntimeException('only gzip-compressed vector tiles are supported');
-                }
-            } catch (\RuntimeException $exception) {
+                $found[] = $this->describe($file, $slug, $warnings);
+            } catch (\Throwable $exception) {
+                // Auch Unerwartetes trifft nur dieses eine Archiv, nicht den Index aller anderen.
                 $warnings[] = \sprintf('%s: %s, skipped', basename($file), $exception->getMessage());
-                continue;
             }
-
-            $sidecar = $this->readSidecar($slug);
-
-            if (null === $sidecar) {
-                $warnings[] = \sprintf('%s: no sidecar %s.json, using the archive header', basename($file), $slug);
-                $sidecar = [];
-            }
-
-            $bbox = $sidecar['bbox'] ?? [$header['minLon'], $header['minLat'], $header['maxLon'], $header['maxLat']];
-            $version = (string) ($sidecar['source_version'] ?? '');
-
-            $found[] = [
-                'area' => [
-                    'slug' => $slug,
-                    'name' => (string) ($sidecar['name'] ?? $slug),
-                    'kind' => 'base' === ($sidecar['kind'] ?? null) ? 'base' : 'area',
-                    'version' => $version,
-                    'extracted_at' => (string) ($sidecar['extracted_at'] ?? ''),
-                    // Teil des ETags: ändert sich mit jedem ersetzten Archiv, auch bei gleichem Stand.
-                    'etag' => substr(hash('xxh3', $slug . '|' . $version . '|' . filemtime($file) . '|' . filesize($file)), 0, 10),
-                    'minzoom' => $header['minZoom'],
-                    'maxzoom' => $header['maxZoom'],
-                    'range' => self::tileRange($bbox),
-                    // Per Rechteck ausgeschnitten: was dort fehlt, fehlt auch in der Quelle.
-                    'exact' => false === ($sidecar['region'] ?? null),
-                ],
-                'metadata' => $metadata,
-            ];
         }
 
         // Neuester Stand zuerst; bei gleichem Stand das zuletzt ausgeschnittene Gebiet.
@@ -186,5 +151,63 @@ final class TileIndexBuilder
         $y = static fn (float $lat): int => $clamp((1 - asinh(tan(deg2rad(max(-85.0511287, min(85.0511287, $lat))))) / M_PI) / 2);
 
         return [$x((float) $bbox[0]), $x((float) $bbox[2]), $y((float) $bbox[3]), $y((float) $bbox[1])];
+    }
+
+    /**
+     * @param list<string> $warnings
+     *
+     * @return array{area: array<string, mixed>, metadata: array<string, mixed>}
+     */
+    private function describe(string $file, string $slug, array &$warnings): array
+    {
+        $reader = new PmtilesReader($file, useApcu: false);
+        $header = $reader->header();
+        // Ein abgeschnittenes Archiv würde sonst Kandidat und fiele erst bei jeder einzelnen Kachel auf.
+        $reader->assertComplete();
+        $metadata = $reader->metadata();
+
+        // Die Auslieferung reicht die gepackten Bytes durch; etwas anderes als gzip liefert OpenFreeMap nicht.
+        if (PmtilesReader::TILE_TYPE_MVT !== $header['tileType'] || PmtilesReader::COMPRESSION_GZIP !== $header['tileCompression']) {
+            throw new \RuntimeException('only gzip-compressed vector tiles are supported');
+        }
+
+        $sidecar = $this->readSidecar($slug);
+
+        if (null === $sidecar) {
+            $warnings[] = \sprintf('%s: no sidecar %s.json, using the archive header', basename($file), $slug);
+            $sidecar = [];
+        }
+
+        // Begleitdateien lassen sich von Hand ändern: nur übernehmen, was die erwartete Form hat.
+        $text = static fn (string $key, string $default = ''): string => \is_scalar($sidecar[$key] ?? null) ? (string) $sidecar[$key] : $default;
+        $bbox = $sidecar['bbox'] ?? null;
+
+        if (!\is_array($bbox) || !array_is_list($bbox) || 4 !== \count($bbox) || $bbox !== array_filter($bbox, is_numeric(...)) || $bbox[0] >= $bbox[2] || $bbox[1] >= $bbox[3]) {
+            if (null !== $bbox) {
+                $warnings[] = \sprintf('%s.json: bbox is not minLon,minLat,maxLon,maxLat, using the archive header', $slug);
+            }
+
+            $bbox = [$header['minLon'], $header['minLat'], $header['maxLon'], $header['maxLat']];
+        }
+
+        $version = $text('source_version');
+
+        return [
+            'area' => [
+                'slug' => $slug,
+                'name' => $text('name', $slug),
+                'kind' => 'base' === ($sidecar['kind'] ?? null) ? 'base' : 'area',
+                'version' => $version,
+                'extracted_at' => $text('extracted_at'),
+                // Teil des ETags: ändert sich mit jedem ersetzten Archiv, auch bei gleichem Stand.
+                'etag' => substr(hash('xxh3', $slug . '|' . $version . '|' . filemtime($file) . '|' . filesize($file)), 0, 10),
+                'minzoom' => $header['minZoom'],
+                'maxzoom' => $header['maxZoom'],
+                'range' => self::tileRange($bbox),
+                // Per Rechteck ausgeschnitten: was dort fehlt, fehlt auch in der Quelle.
+                'exact' => false === ($sidecar['region'] ?? null),
+            ],
+            'metadata' => $metadata,
+        ];
     }
 }

@@ -215,6 +215,20 @@ class TileHttpTest extends WebTestCase
         self::assertSame(302, $this->tile([3, 4, 2])->getStatusCode());
     }
 
+    public function testBrokenIndexFileDoesNotBreakRequests(): void
+    {
+        file_put_contents($this->dir . '/' . TileIndex::FILE, '<?php return array ( "format" => 1, "areas" => array ( 0 => array ( "slug" =>');
+        $this->storeTemplate();
+        $logger = $this->collectLogs();
+
+        self::assertSame(302, $this->tile(TileFixtures::TILE_IN_BOTH)->getStatusCode());
+        self::assertCount(1, $logger->records);
+        self::assertStringContainsString('app:tiles:index', $logger->records[0][1]);
+
+        $this->client->request('GET', '/planet');
+        self::assertSame(200, $this->client->getResponse()->getStatusCode());
+    }
+
     public function testDamagedArchiveIsLoggedAndTheNextCandidateAnswers(): void
     {
         file_put_contents($this->dir . '/city.pmtiles', str_repeat('kaputt', 100));

@@ -2,6 +2,7 @@
 
 namespace App\Service\Tiles;
 
+use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
 /**
@@ -30,20 +31,35 @@ final class TileIndex
     public function __construct(
         #[Autowire('%tiles.dir%')]
         private readonly string $dir,
+        private readonly ?LoggerInterface $logger = null,
     ) {
     }
 
     /**
-     * Ein fehlender oder fremder Index heißt "keine Gebiete", nie ein Fehler.
+     * Ein fehlender, fremder oder beschädigter Index heißt "keine Gebiete", nie ein Fehler.
      *
      * @return array<string, mixed>
      */
     public function data(): array
     {
         if (null === $this->data) {
+            $this->data = self::EMPTY;
             $file = $this->dir . '/' . self::FILE;
-            $data = is_file($file) ? include $file : null;
-            $this->data = \is_array($data) && self::FORMAT === ($data['format'] ?? null) ? $data : self::EMPTY;
+
+            if (is_file($file)) {
+                try {
+                    $data = include $file;
+                } catch (\Throwable $exception) {
+                    // Abgeschnitten oder von Hand verändert: PHP meldet das als ParseError.
+                    $data = $exception->getMessage();
+                }
+
+                if (\is_array($data) && self::FORMAT === ($data['format'] ?? null) && \is_array($data['areas'] ?? null) && \is_array($data['grid'] ?? null)) {
+                    $this->data = $data + self::EMPTY;
+                } else {
+                    $this->logger?->error('Tile index {file} is not usable, run app:tiles:index: {reason}', ['file' => $file, 'reason' => \is_string($data) ? $data : 'unexpected format']);
+                }
+            }
         }
 
         return $this->data;

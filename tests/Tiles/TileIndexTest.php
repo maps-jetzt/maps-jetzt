@@ -4,7 +4,9 @@ namespace App\Tests\Tiles;
 
 use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\AbstractLogger;
 
 class TileIndexTest extends TestCase
 {
@@ -38,6 +40,40 @@ class TileIndexTest extends TestCase
 
         file_put_contents($this->dir . '/' . TileIndex::FILE, '<?php return ["format" => 0, "areas" => [["slug" => "alt"]]];');
         self::assertSame([], new TileIndex($this->dir)->candidates(...TileFixtures::TILE_IN_BOTH));
+    }
+
+    /**
+     * Von außen beschädigt (halb kopiert, von Hand geändert): jede Kachel wäre sonst ein 500.
+     */
+    public function testUnparsableOrIncompleteIndexFileMeansNoAreasAndIsLogged(): void
+    {
+        foreach (['<?php return array ( "format" => 1, "areas" => array ( 0 => array ( "slug" =>', '<?php return ["format" => 1];', '<?php return ["format" => 1, "areas" => "x", "grid" => []];'] as $content) {
+            file_put_contents($this->dir . '/' . TileIndex::FILE, $content);
+            $logger = new class extends AbstractLogger {
+                /** @var list<string> */
+                public array $errors = [];
+
+                public function log($level, string|\Stringable $message, array $context = []): void
+                {
+                    $this->errors[] = $level . ': ' . $context['reason'];
+                }
+            };
+            $index = new TileIndex($this->dir, $logger);
+
+            self::assertSame([], $index->candidates(...TileFixtures::TILE_IN_BOTH), $content);
+            self::assertSame([], $index->candidates(3, 4, 2), $content);
+            self::assertSame([], $index->data()['tilejson']);
+            self::assertCount(1, $logger->errors, 'einmal je Anfrage melden, nicht je Zugriff');
+            self::assertStringStartsWith('error: ', $logger->errors[0]);
+        }
+    }
+
+    public function testIndexWithoutOptionalKeysIsCompleted(): void
+    {
+        file_put_contents($this->dir . '/' . TileIndex::FILE, '<?php return ["format" => 1, "areas" => [], "grid" => []];');
+
+        self::assertSame(['base' => null, 'base_maxzoom' => -1, 'tilejson' => []], array_diff_key($this->index->data(), ['format' => 1, 'areas' => 1, 'grid' => 1]));
+        self::assertSame([], $this->index->candidates(0, 0, 0));
     }
 
     public function testRebuildListsArchivesNewestFirst(): void
@@ -140,6 +176,76 @@ class TileIndexTest extends TestCase
         self::assertCount(2, $result['warnings']);
         self::assertStringContainsString('Falscher_Name.pmtiles', $result['warnings'][0]);
         self::assertStringContainsString('kaputt.pmtiles', $result['warnings'][1]);
+    }
+
+    public function testTruncatedArchiveIsSkippedWithAWarning(): void
+    {
+        TileFixtures::copyTo($this->dir, ['city']);
+        // Kopf, Verzeichnisse und Metadaten sind da, die Kacheldaten nicht.
+        file_put_contents($this->dir . '/halb.pmtiles', substr(file_get_contents(TileFixtures::DIR . '/region.pmtiles'), 0, 3000));
+
+        $result = $this->builder->rebuild();
+
+        self::assertSame(['city'], array_column($result['areas'], 'slug'));
+        self::assertCount(1, $result['warnings']);
+        self::assertStringContainsString('halb.pmtiles', $result['warnings'][0]);
+        self::assertStringContainsString('shorter', $result['warnings'][0]);
+    }
+
+    public function testArchiveWithUncompressedTilesIsSkippedWithAWarning(): void
+    {
+        TileFixtures::copyTo($this->dir, ['city']);
+        // Byte 98 des Kopfes ist die Kompression der Kacheln: 1 = keine.
+        file_put_contents($this->dir . '/roh.pmtiles', substr_replace(file_get_contents(TileFixtures::DIR . '/city.pmtiles'), "\x01", 98, 1));
+
+        $result = $this->builder->rebuild();
+
+        self::assertSame(['city'], array_column($result['areas'], 'slug'));
+        self::assertStringContainsString('roh.pmtiles: only gzip-compressed', $result['warnings'][0]);
+    }
+
+    public function testSecondBaseArchiveIsReportedAndTheFirstStays(): void
+    {
+        TileFixtures::copyTo($this->dir);
+        copy(TileFixtures::DIR . '/world.pmtiles', $this->dir . '/zweite.pmtiles');
+        copy(TileFixtures::DIR . '/world.json', $this->dir . '/zweite.json');
+
+        $result = $this->builder->rebuild();
+
+        self::assertSame('world', $this->index->data()['base']['slug']);
+        self::assertSame(['world', 'city', 'region'], array_column($result['areas'], 'slug'));
+        self::assertCount(1, $result['warnings']);
+        self::assertStringContainsString('zweite.pmtiles: second base archive', $result['warnings'][0]);
+    }
+
+    public static function invalidSidecars(): array
+    {
+        return [
+            'falsche Typen' => ['{"bbox":"foo","source_version":["x"],"name":{"a":1},"extracted_at":[2026]}'],
+            'zwei Zahlen' => ['{"bbox":[1,2],"kind":"area"}'],
+            'Text statt Zahlen' => ['{"bbox":["a","b","c","d"]}'],
+            'verdreht' => ['{"bbox":[10.05,53.5,9.95,53.56]}'],
+            'kein Feld, sondern Objekt' => ['{"bbox":{"minLon":9.95,"minLat":53.5,"maxLon":10.05,"maxLat":53.56}}'],
+        ];
+    }
+
+    /**
+     * Eine von Hand verdorbene Begleitdatei darf weder den Aufbau abbrechen (dann bekäme kein
+     * Gebiet mehr einen neuen Index) noch ein Gebiet mit unsinnigem Kachelbereich hinterlassen.
+     */
+    #[DataProvider('invalidSidecars')]
+    public function testInvalidSidecarValuesFallBackToTheArchiveHeader(string $sidecar): void
+    {
+        TileFixtures::copyTo($this->dir, ['region', 'city']);
+        file_put_contents($this->dir . '/city.json', $sidecar);
+
+        $result = $this->builder->rebuild();
+
+        self::assertSame(['city.json: bbox is not minLon,minLat,maxLon,maxLat, using the archive header'], $result['warnings']);
+        $city = $this->index->data()['areas'][1];
+        self::assertSame(['city', 'city', '', ''], [$city['slug'], $city['name'], $city['version'], $city['extracted_at']]);
+        self::assertSame([8644, 8649, 5294, 5299], $city['range']);
+        self::assertSame(['region', 'city'], $this->slugs(...TileFixtures::TILE_IN_BOTH));
     }
 
     public function testArchiveWithoutSidecarUsesItsHeader(): void
