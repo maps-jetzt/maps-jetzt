@@ -14,10 +14,16 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
  *
  * Bewusst JSON und keine PHP-Datei: die Vorlage wird stündlich erneuert, und
  * eine PHP-Datei bliebe bei opcache.validate_timestamps=0 auf dem alten Stand.
+ *
+ * Mit APCu bleibt die gelesene Vorlage eine Minute im gemeinsamen Speicher:
+ * Datei lesen und JSON dekodieren kosteten je Umleitung 19 von 215 µs. Länger
+ * nicht, weil app:tiles:upstream auf der Kommandozeile läuft und den Speicher
+ * der Web-Prozesse nicht leeren kann.
  */
 final class UpstreamTemplate
 {
     public const string FILE = '_upstream.json';
+    private const int APCU_TTL = 60;
 
     public function __construct(
         #[Autowire('%tiles.dir%')]
@@ -29,8 +35,18 @@ final class UpstreamTemplate
 
     public function tileUrl(int $z, int $x, int $y): ?string
     {
-        $stored = $this->read();
+        if (\function_exists('apcu_enabled') && apcu_enabled()) {
+            $stored = apcu_fetch($key = 'tiles-upstream:' . $this->dir, $cached);
 
+            if (!$cached) {
+                // Auch "keine Vorlage" merken, sonst liest jede Umleitung vergeblich die Datei.
+                apcu_store($key, $stored = $this->read(), self::APCU_TTL);
+            }
+        } else {
+            $stored = $this->read();
+        }
+
+        // Das Alter zählt bei jeder Anfrage, auch für eine Vorlage aus dem Speicher.
         if (null === $stored || $stored['fetched_at'] + $this->ttl < time()) {
             return null;
         }
@@ -61,5 +77,10 @@ final class UpstreamTemplate
         }
 
         TileIndexBuilder::writeAtomically($this->dir . '/' . self::FILE, json_encode(['template' => $template, 'fetched_at' => time()], \JSON_UNESCAPED_SLASHES) . "\n");
+
+        // Wirkt nur im eigenen Prozess (Tests, CLI mit apc.enable_cli); die Web-Prozesse warten die Minute ab.
+        if (\function_exists('apcu_enabled') && apcu_enabled()) {
+            apcu_delete('tiles-upstream:' . $this->dir);
+        }
     }
 }

@@ -345,11 +345,12 @@ extension=apcu
 apc.shm_size=128M
 ```
 
-- **APCu** is optional; the code uses it when it is loaded. Without it every request decodes the archive's directory again, which costs about 0.1 ms for a city and 0.5 ms for an archive with leaf directories (318,000 tiles, the bounding box of Germany). With it the decoded directories live in shared memory as packed strings, 24 bytes per tile entry: about 9 MB for an archive with 318,000 tiles. The default `apc.shm_size=32M` holds Germany plus a few cities; the 128M above leaves room for more. A full cache makes requests slower, not wrong.
+- **APCu** is optional; the code uses it when it is loaded. Without it every request decodes the archive's directory again, which costs about 0.1 ms for a city and 0.5 ms for an archive with leaf directories (318,000 tiles, the bounding box of Germany). With it the decoded directories live in shared memory as packed strings, 24 bytes per tile entry: about 9 MB for an archive with 318,000 tiles. The default `apc.shm_size=32M` holds Germany plus a few cities; the 128M above leaves room for more. A full cache makes requests slower, not wrong. The redirect template is kept in APCu as well, for one minute: reading and decoding `_upstream.json` on every miss cost 19 µs of a redirect's 215 µs (all settings on, compared request by request over 4000 pairs). After `app:tiles:upstream` the web processes therefore keep redirecting to the previous template for up to a minute.
 - **`opcache.validate_timestamps=0`** is *not* recommended here: no measurable gain, and the index is a PHP file that the console rewrites. With the default (`validate_timestamps=1`, `revalidate_freq=2`) FPM picks up a new index within two seconds. If timestamps are switched off anyway, reload PHP-FPM after every `app:tiles:extract` and `app:tiles:index`.
 - With preloading, PHP-FPM has to be restarted on every deployment (as always with `opcache.preload`).
 - Also measured and dropped because they did not pay off: stopping `kernel.response` for tile requests (0.02 ms, and tile responses would skip every other response listener), stopping `kernel.terminate` (nothing), and moving the listener in front of Symfony's `DebugHandlersListener` (nothing).
 - `TILES_HOST` is read at runtime; changing it needs no cache clear.
+- Set `TILES_HOST` and `TILES_DIR` explicitly, e.g. in `.env.local` before `composer dump-env prod`, even if the values equal the defaults. A variable that is not in the environment is resolved through Symfony's env loaders on every request and only then falls back to the default from `services.yaml`: measured 4–5 µs per request for the two together (210 against 215 µs for a redirect, all settings on).
 
 ### Tests
 

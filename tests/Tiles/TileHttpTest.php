@@ -207,13 +207,13 @@ class TileHttpTest extends WebTestCase
     public function testExpiredUpstreamTemplateIsNotUsed(): void
     {
         $ttl = static::getContainer()->getParameter('tiles.upstream_ttl');
-        file_put_contents($this->dir . '/' . UpstreamTemplate::FILE, json_encode(['template' => self::TEMPLATE, 'fetched_at' => time() - $ttl - 60]));
+        $this->putUpstreamFile(json_encode(['template' => self::TEMPLATE, 'fetched_at' => time() - $ttl - 60]));
         self::assertSame(404, $this->tile(TileFixtures::TILE_OUTSIDE)->getStatusCode());
 
-        file_put_contents($this->dir . '/' . UpstreamTemplate::FILE, json_encode(['template' => self::TEMPLATE, 'fetched_at' => time() - $ttl + 60]));
+        $this->putUpstreamFile(json_encode(['template' => self::TEMPLATE, 'fetched_at' => time() - $ttl + 60]));
         self::assertSame(302, $this->tile(TileFixtures::TILE_OUTSIDE)->getStatusCode());
 
-        file_put_contents($this->dir . '/' . UpstreamTemplate::FILE, 'kein JSON');
+        $this->putUpstreamFile('kein JSON');
         self::assertSame(404, $this->tile(TileFixtures::TILE_OUTSIDE)->getStatusCode());
     }
 
@@ -441,6 +441,18 @@ class TileHttpTest extends WebTestCase
         });
 
         return $calls;
+    }
+
+    /**
+     * Schreibt die Vorlagendatei direkt. Mit APCu bliebe der vorige Inhalt eine Minute gültig, deshalb leeren.
+     */
+    private function putUpstreamFile(string $content): void
+    {
+        file_put_contents($this->dir . '/' . UpstreamTemplate::FILE, $content);
+
+        if (\function_exists('apcu_enabled') && apcu_enabled()) {
+            apcu_clear_cache();
+        }
     }
 
     private function storeTemplate(): void

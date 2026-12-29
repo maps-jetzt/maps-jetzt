@@ -5,6 +5,7 @@ namespace App\Tests\Command;
 use App\Command\TilesUpstreamCommand;
 use App\Service\Tiles\UpstreamTemplate;
 use App\Tests\Tiles\TileFixtures;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\MockHttpClient;
@@ -69,6 +70,30 @@ class TilesUpstreamCommandTest extends TestCase
         $this->upstream->store(self::TEMPLATE);
         self::assertNotNull($this->upstream->tileUrl(1, 0, 0));
         self::assertNull(new UpstreamTemplate($this->dir, -1)->tileUrl(1, 0, 0));
+    }
+
+    /**
+     * Mit APCu liest nicht mehr jede Umleitung die Datei; das Alter der Vorlage zählt trotzdem.
+     */
+    #[RequiresPhpExtension('apcu')]
+    public function testTemplateIsKeptInApcuButStillExpires(): void
+    {
+        if (!apcu_enabled()) {
+            self::markTestSkipped('APCu ist für die Kommandozeile abgeschaltet (apc.enable_cli).');
+        }
+
+        $other = 'https://tiles.example.test/planet/20270103_080001_pt/{z}/{x}/{y}.pbf';
+        $this->upstream->store(self::TEMPLATE);
+        self::assertStringContainsString('20261227_080001_pt', (string) $this->upstream->tileUrl(1, 0, 0));
+
+        // An store() vorbei geschrieben, wie es app:tiles:upstream aus Sicht der Web-Prozesse tut.
+        file_put_contents($this->dir . '/' . UpstreamTemplate::FILE, json_encode(['template' => $other, 'fetched_at' => time()]));
+        self::assertStringContainsString('20261227_080001_pt', (string) $this->upstream->tileUrl(1, 0, 0), 'kommt aus APCu, nicht aus der Datei');
+        self::assertNull(new UpstreamTemplate($this->dir, -1)->tileUrl(1, 0, 0), 'abgelaufen bleibt abgelaufen');
+
+        // Im eigenen Prozess gilt eine neu gespeicherte Vorlage sofort.
+        $this->upstream->store($other);
+        self::assertSame('https://tiles.example.test/planet/20270103_080001_pt/1/0/0.pbf', $this->upstream->tileUrl(1, 0, 0));
     }
 
     private function execute(callable $responses): CommandTester
