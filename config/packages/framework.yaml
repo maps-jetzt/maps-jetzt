@@ -1,10 +1,15 @@
 # see https://symfony.com/doc/current/reference/configuration/framework.html
 framework:
     secret: '%env(APP_SECRET)%'
-    #csrf_protection: true
+    csrf_protection: true
 
     # Note that the session will be started ONLY if you read or write from it.
-    session: true
+    # Bisher nutzt sie nur der Adminbereich des Kachel-Spiegels. Immer "secure" statt "auto": hinter einem
+    # TLS-Proxy ohne SYMFONY_TRUSTED_PROXIES hielte Symfony die Anfrage für http.
+    session:
+        cookie_secure: true
+        cookie_httponly: true
+        cookie_samesite: strict
 
     #esi: true
     #fragments: true

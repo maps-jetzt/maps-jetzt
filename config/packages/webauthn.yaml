@@ -1,0 +1,4 @@
+# Relying-Party-ID, erlaubte Herkunft und Benutzerprüfung stehen in App\Security\PasskeyCeremony:
+# die entsprechenden YAML-Schlüssel sind seit 5.4 veraltet und fallen mit 6.0 weg.
+webauthn:
+    credential_repository: App\Repository\TileAdminPasskeyRepository
