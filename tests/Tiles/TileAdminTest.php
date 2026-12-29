@@ -213,6 +213,19 @@ class TileAdminTest extends WebTestCase
         self::assertResponseStatusCodeSame(401);
     }
 
+    /**
+     * PostgreSQL lehnt ungültiges UTF-8 mit einem Fehler ab, SQLite nicht. Geprüft wird deshalb, dass gar keine Abfrage losgeht.
+     */
+    public function testMalformedCredentialIdsNeverReachTheDatabase(): void
+    {
+        $this->connection()->executeStatement('DROP TABLE tile_admin_passkey');
+
+        foreach (['', "\xff", "a\0b", "abc\n", 'a b', '%'] as $id) {
+            $this->client->request('POST', '/admin/login', ['id' => $id]);
+            self::assertResponseStatusCodeSame(401, rawurlencode($id));
+        }
+    }
+
     public function testLoginAttemptsAreThrottled(): void
     {
         $passkey = $this->register($this->invite());

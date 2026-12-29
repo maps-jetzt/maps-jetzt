@@ -43,7 +43,8 @@ final class TileAdminAuthenticator extends AbstractAuthenticator implements Auth
             throw new BadCredentialsException(previous: $exception);
         }
 
-        if ('' === $credentialId) {
+        // So schreibt der Browser die Kennung (Base64url). Anderes, etwa ungültiges UTF-8 aus einem Formular, wäre für PostgreSQL ein Fehler.
+        if (1 !== preg_match('/^[A-Za-z0-9_-]+$/D', $credentialId)) {
             throw new BadCredentialsException();
         }
 
