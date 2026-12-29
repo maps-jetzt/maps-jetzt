@@ -390,12 +390,12 @@ A city's area is the bounding box around a circle of 15 km, or 30 km above 500,0
 | Archiv löschen (delete) | only for cities that are not chosen, one at a time, with a confirmation |
 | Change the radius | a chosen city is extracted again |
 | Any of these while the area is being worked on | choosing, deleting, refreshing and a new radius are refused, try again afterwards. A dropped city's running extraction may finish, but is not retried |
-| Aktualisieren (refresh) | requests this area |
-| Alle veralteten aktualisieren | requests every outdated area, and chosen cities whose archive is missing, damaged or failed. Dropped cities are left out |
+| Aktualisieren (refresh) | requests this area. Also offered while a failed job waits for its next attempt, and then starts over at once |
+| Alle veralteten aktualisieren | requests every outdated area, and chosen cities whose archive is missing or damaged. Dropped cities are left out |
 
 The web server only writes requests into the table `tile_job`; it neither runs go-pmtiles nor needs write access to `TILES_DIR`. `app:tiles:work` does the work, one area after the other, and ends when nothing is due. A second worker steps aside. There is one row per area, so an area cannot be queued twice.
 
-- **Failure**: the previous archive stays in service. The job is tried three times, after 10 minutes and again after an hour, then it is "gescheitert"; the overview shows the last error. If OpenFreeMap does not answer or lists no planet version, that costs no attempt: the worker stops and the next run asks again. Requesting it again starts over.
+- **Failure**: the previous archive stays in service. The job is tried three times, after 10 minutes and again after an hour, then it is "gescheitert"; the overview shows the last error. If OpenFreeMap does not answer or lists no planet version, that costs no attempt: the worker stops and the next run asks again.
 - **Crash or reboot**: the next worker finds the abandoned job and repeats it. The interrupted attempt counts. If no cron job runs any more, the overview says so: after 15 minutes for a waiting job, after three hours for one that was running.
 - **Planet version**: jobs are pinned to the newest version known when they were requested, so a round has one version. If OpenFreeMap has removed it by the time a job runs, all remaining jobs of that version move to the newest one, and the worker says so. Areas finished before that show up as outdated.
 - **Areas without a city** (Germany, the world, anything cut by hand) are refreshed with name, kind, bounding box and zoom range from their sidecar. That is impossible without a sidecar, with an incomplete one, and for areas cut by `--region`, because the sidecar does not contain the polygon; the overview says so, and `app:tiles:extract` remains the way.

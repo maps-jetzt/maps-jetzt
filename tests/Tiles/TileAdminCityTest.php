@@ -420,6 +420,42 @@ class TileAdminCityTest extends WebTestCase
         }
     }
 
+    public function testAFailedJobCanBeRequestedAgainWhileItWaits(): void
+    {
+        TileFixtures::copyTo($this->dir, ['region']);
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
+        $buttons = fn (): int => $this->client->request('GET', '/admin')->filter('input[name=area][value=region]')->count();
+
+        $this->queue()->request('region', self::VERSION);
+        self::assertSame(0, $buttons(), 'wartet auf den ersten Versuch');
+        $this->queue()->next();
+        self::assertSame(0, $buttons(), 'läuft');
+        self::assertTrue($this->queue()->fail('region', 'kaputt'));
+        self::assertSame(1, $buttons());
+
+        $this->client->submit($this->client->getCrawler()->filter('form:has(input[value=region])')->form());
+        $job = $this->queue()->find('region');
+        self::assertSame([0, null], [(int) $job['attempts'], $job['message']]);
+        self::assertLessThanOrEqual(time(), $job['not_before']);
+
+        // Ein wartendes Löschen darf der Knopf nicht verdrängen.
+        $this->queue()->request('region', null, TileQueue::DELETE);
+        $this->queue()->next();
+        $this->queue()->fail('region', 'kaputt');
+        self::assertSame(0, $buttons());
+    }
+
+    public function testADroppedCityWithoutArchiveIsNotSaidToBeServed(): void
+    {
+        $this->import([self::entry(1, 'Hamburg', 'hamburg', 53.55, 10.0)]);
+        $this->choose([1]);
+        $this->choose([1], 'Abwählen');
+        self::getContainer()->get(Connection::class)->executeStatement("INSERT INTO tile_request_count (day, area, zoom, requests, last_batch) VALUES (?, 'hamburg', 10, 3, 'x')", [gmdate('Y-m-d')]);
+        $text = $this->client->request('GET', '/admin')->filter('main')->text();
+        self::assertStringContainsString('entfernt', $text);
+        self::assertStringNotContainsString('wird weiter ausgeliefert', $text);
+    }
+
     /**
      * Ohne eingehängtes Verzeichnis sehen alle gewählten Städte aus, als fehlte ihr Archiv.
      */

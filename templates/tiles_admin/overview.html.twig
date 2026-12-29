@@ -106,7 +106,9 @@
                     <td class="text-end d-none d-md-table-cell">{{ format.number(area.month) }}</td>
                     <td><span class="badge text-wrap text-bg-{{ statuses[area.status][1] }}">{{ statuses[area.status][0] }}</span>{% if area.job.status|default == 'done' %}<div class="small text-body-secondary" title="{{ area.job.finished_at|date('d.m.Y H:i') }}">fertig {{ area.job.finished_at|date('d.m.') }}</div>{% endif %}</td>
                     <td class="text-end">
-                        {% if area.status != 'removed' and not area.blocked and area.job.status|default not in ['waiting', 'running'] %}
+                        {# Nach einem Fehlschlag wartet der Auftrag bis zu einer Stunde: wer die Ursache behoben hat, darf sofort neu anfangen. #}
+                        {% set retry = area.job.status|default == 'waiting' and area.job.action == 'extract' and area.job.attempts > 0 %}
+                        {% if area.status != 'removed' and not area.blocked and (retry or area.job.status|default not in ['waiting', 'running']) %}
                             <form method="post" action="{{ path('tiles_admin_area_refresh', {sort: sort}) }}">
                                 <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_areas') }}">
                                 <input type="hidden" name="area" value="{{ area.slug }}">
@@ -115,7 +117,7 @@
                         {% endif %}
                     </td>
                 </tr>
-                {% set dropped = area.city and area.city.mirrored is same as(false) %}
+                {% set dropped = area.city and area.city.mirrored is same as(false) and area.status not in ['removed', 'missing'] %}
                 {# Eigene Zeile über die ganze Breite: ein Fehlertext passt in keine Spalte. #}
                 {% set open = area.job and area.job.status != 'done' %}
                 {% if open or dropped or (area.blocked and area.status != 'removed') %}
