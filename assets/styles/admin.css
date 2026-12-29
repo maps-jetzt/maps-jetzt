@@ -5,3 +5,20 @@
 .areas th a {
     color: inherit;
 }
+
+/* Lange Namen lieber mit Trennstrich umbrechen; irgendwo nur, wenn der Browser keine Trennstelle kennt. */
+.areas .name {
+    hyphens: auto;
+    overflow-wrap: anywhere;
+}
+
+/* Vier Spalten auf 320 px Breite. */
+@media (max-width: 575.98px) {
+    .areas {
+        font-size: .875rem;
+    }
+
+    .areas > :not(caption) > * > * {
+        padding-inline: .25rem;
+    }
+}
