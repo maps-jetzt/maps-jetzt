@@ -39,12 +39,17 @@ final class PmtilesReader
     /** @var array{0: list<int>|string, 1: list<int>|string, 2: list<int>|string, 3: list<int>|string}|null */
     private ?array $root = null;
     private ?string $cacheKey = null;
+    /** Inode, Änderungszeit und Größe der Datei, zu der die Verzeichnisse aus APCu gehören. */
+    private ?string $identity = null;
+    private int $size = 0;
 
     public function __construct(private readonly string $path, bool $useApcu = true)
     {
         if ($useApcu && \function_exists('apcu_enabled') && apcu_enabled() && false !== $stat = @stat($path)) {
-            // Änderungszeit und Größe im Schlüssel: ein ersetztes Archiv bekommt nie alte Verzeichnisse.
-            $this->cacheKey = 'pmtiles:' . $path . ':' . $stat['mtime'] . ':' . $stat['size'];
+            // Im Schlüssel: ein ersetztes Archiv bekommt nie alte Verzeichnisse. Die Inode gehört dazu,
+            // weil Änderungszeit (in Sekunden) und Größe zweier Archive gleich sein können.
+            $this->identity = $stat['ino'] . ':' . $stat['mtime'] . ':' . $stat['size'];
+            $this->cacheKey = 'pmtiles:' . $path . ':' . $this->identity;
         }
     }
 
@@ -97,6 +102,11 @@ final class PmtilesReader
 
             [$entryId, $runLength, $length, $offset] = $entry;
 
+            // Nur bei frisch dekodierten Listen möglich: Offset + Länge des Vorgängers über 2^63.
+            if (!\is_int($offset)) {
+                throw new \RuntimeException('PMTiles: corrupt directory (offset out of range): ' . $this->path);
+            }
+
             if (0 === $runLength) {
                 $directory = $this->loadLeaf($header['leafDirectoryOffset'] + $offset, $length);
                 continue;
@@ -120,17 +130,11 @@ final class PmtilesReader
 
     public function read(int $offset, int $length): string
     {
-        if (null === $this->handle) {
-            $handle = @fopen($this->path, 'rb');
+        $handle = $this->open();
 
-            if (false === $handle) {
-                throw new \RuntimeException('PMTiles: cannot open archive: ' . $this->path);
-            }
-
-            $this->handle = $handle;
-        }
-
-        $data = $length > 0 && 0 === fseek($this->handle, $offset) ? fread($this->handle, $length) : '';
+        // Vor dem Lesen prüfen: fread legt den Puffer in voller Länge an, und eine kaputte
+        // Längenangabe (der Kopf hat keine Prüfsumme) wäre sonst ein nicht abfangbarer Speicherfehler.
+        $data = $offset >= 0 && $length > 0 && $offset + $length <= $this->size && 0 === fseek($handle, $offset) ? fread($handle, $length) : '';
 
         // Lokale Dateien liefern in einem fread alles; weniger heißt: Datei zu kurz.
         if (false === $data || \strlen($data) !== $length) {
@@ -167,11 +171,7 @@ final class PmtilesReader
     public function verify(): int
     {
         $header = $this->header();
-
-        if ($header['tileDataOffset'] + $header['tileDataLength'] > (int) @filesize($this->path)) {
-            throw new \RuntimeException('PMTiles: file is shorter than its header says: ' . $this->path);
-        }
-
+        $this->assertComplete();
         $tiles = 0;
         $pending = [[$this->readDirectory($header['rootDirectoryOffset'], $header['rootDirectoryLength']), 1]];
 
@@ -187,6 +187,8 @@ final class PmtilesReader
                     $tiles += $runLengths[$i];
                 } elseif ($depth >= self::MAX_DEPTH) {
                     throw new \RuntimeException('PMTiles: directories nested too deeply: ' . $this->path);
+                } elseif ($offsets[$i] + $lengths[$i] > $header['leafDirectoryLength']) {
+                    throw new \RuntimeException('PMTiles: entry points beyond the leaf directories: ' . $this->path);
                 } else {
                     $pending[] = [$this->readDirectory($header['leafDirectoryOffset'] + $offsets[$i], $lengths[$i]), $depth + 1];
                 }
@@ -199,6 +201,25 @@ final class PmtilesReader
         }
 
         return $tiles;
+    }
+
+    /**
+     * Billige Vorprüfung ohne Gang durch die Verzeichnisse: reicht die Datei so
+     * weit, wie ihr Kopf sagt? Fängt abgeschnittene Archive ab.
+     */
+    public function assertComplete(): void
+    {
+        $header = $this->header();
+        $this->open();
+
+        foreach (['rootDirectory', 'metadata', 'leafDirectory', 'tileData'] as $section) {
+            $offset = $header[$section . 'Offset'];
+            $length = $header[$section . 'Length'];
+
+            if ($offset < 0 || $length < 0 || $offset + $length > $this->size) {
+                throw new \RuntimeException('PMTiles: file is shorter than its header says: ' . $this->path);
+            }
+        }
     }
 
     /**
@@ -300,6 +321,10 @@ final class PmtilesReader
             throw new \RuntimeException('PMTiles: corrupt directory (entry count)');
         }
 
+        // Hinter dem Ende liest jeder Eintrag genau ein Nullbyte; mit so viel Polster laufen kaputte
+        // Daten ohne Prüfung je Byte bis zum Längenvergleich am Schluss durch.
+        $bytes .= str_repeat("\0", $count * 4);
+
         $ids = [];
         $last = 0;
 
@@ -323,6 +348,11 @@ final class PmtilesReader
 
             // IDs sind Differenzen zum Vorgänger.
             $ids[] = $last;
+        }
+
+        // Eine Summe über 2^63 wird in PHP zu float – so groß ist keine Kachel-ID.
+        if (!\is_int($last)) {
+            throw new \RuntimeException('PMTiles: corrupt directory (tile id out of range)');
         }
 
         $runLengths = [];
@@ -410,6 +440,14 @@ final class PmtilesReader
             return ['', '', '', ''];
         }
 
+        // Lauflängen und Längen sind laut Spezifikation uint32, größere würde pack() stillschweigend
+        // abschneiden; ein Offset über 2^63 ist beim Dekodieren zu float geworden. Die Prüfung steht
+        // hier und nicht in decodeDirectory(): dort machte sie das Dekodieren, also jede Anfrage ohne
+        // APCu, gemessen 12 % langsamer (4096 Einträge: 0,42 statt 0,37 ms).
+        if (max($directory[1]) > 0xFFFFFFFF || max($directory[2]) > 0xFFFFFFFF || !\is_int(max($directory[3]))) {
+            throw new \RuntimeException('PMTiles: corrupt directory (value out of range)');
+        }
+
         return [pack('P*', ...$directory[0]), pack('V*', ...$directory[1]), pack('V*', ...$directory[2]), pack('P*', ...$directory[3])];
     }
 
@@ -421,13 +459,8 @@ final class PmtilesReader
             return;
         }
 
-        $handle = @fopen($this->path, 'rb');
-
-        if (false === $handle) {
-            throw new \RuntimeException('PMTiles: cannot open archive: ' . $this->path);
-        }
-
-        $this->handle = $handle;
+        $handle = $this->open();
+        rewind($handle);
         $first = (string) fread($handle, self::FIRST_READ);
 
         if (\strlen($first) < self::HEADER_SIZE || !str_starts_with($first, "PMTiles\x03")) {
@@ -453,13 +486,43 @@ final class PmtilesReader
         $offset = $header['rootDirectoryOffset'];
         $length = $header['rootDirectoryLength'];
         $this->root = self::decodeDirectory($this->decompress(
-            $offset + $length <= \strlen($first) ? substr($first, $offset, $length) : $this->read($offset, $length),
+            $offset >= 0 && $length >= 0 && $offset + $length <= \strlen($first) ? substr($first, $offset, $length) : $this->read($offset, $length),
         ));
 
         if (null !== $this->cacheKey) {
             $this->root = self::packDirectory($this->root);
             apcu_store($this->cacheKey, [$this->header, $this->root], self::APCU_TTL);
         }
+    }
+
+    /**
+     * @return resource
+     */
+    private function open()
+    {
+        if (null === $this->handle) {
+            $handle = @fopen($this->path, 'rb');
+
+            if (false === $handle) {
+                throw new \RuntimeException('PMTiles: cannot open archive: ' . $this->path);
+            }
+
+            $stat = fstat($handle);
+
+            // Der Konstruktor hat den Pfad gesehen, geöffnet wird erst jetzt. Hat app:tiles:extract
+            // das Archiv dazwischen ersetzt, gehören die Verzeichnisse aus APCu zur alten Datei und
+            // ihre Offsets zeigen in der neuen auf fremde Bytes: lieber abbrechen als die ausliefern.
+            if (null !== $this->identity && $this->identity !== $stat['ino'] . ':' . $stat['mtime'] . ':' . $stat['size']) {
+                fclose($handle);
+
+                throw new \RuntimeException('PMTiles: archive was replaced during the request: ' . $this->path);
+            }
+
+            $this->handle = $handle;
+            $this->size = $stat['size'];
+        }
+
+        return $this->handle;
     }
 
     /**

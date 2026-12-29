@@ -157,7 +157,64 @@ class PmtilesReaderTest extends TestCase
             self::assertNull($reader->findTile(...TileFixtures::TILE_REGION_HOLE));
         }
 
-        self::assertIsArray(apcu_fetch('pmtiles:' . $file . ':' . filemtime($file) . ':' . filesize($file)));
+        // Wurzel und alle sieben Blätter liegen jetzt im gemeinsamen Speicher.
+        $key = 'pmtiles:' . $file . ':' . fileinode($file) . ':' . filemtime($file) . ':' . filesize($file);
+        self::assertIsArray(apcu_fetch($key));
+        self::assertCount(8, new \APCUIterator('/^' . preg_quote($key, '/') . '/'));
+    }
+
+    /**
+     * Der Ablauf, der im Betrieb falsche Bytes geliefert hat: Verzeichnis aus APCu,
+     * dann ersetzt app:tiles:extract das Archiv, dann erst wird die Datei geöffnet.
+     */
+    #[RequiresPhpExtension('apcu')]
+    public function testArchiveReplacedBetweenLookupAndReadIsNotMixedUp(): void
+    {
+        if (!apcu_enabled()) {
+            self::markTestSkipped('APCu ist für die Kommandozeile abgeschaltet (apc.enable_cli).');
+        }
+
+        $file = $this->tmp . '/area.pmtiles';
+        copy(TileFixtures::DIR . '/city.pmtiles', $file);
+        new PmtilesReader($file)->getTile(...TileFixtures::TILE_IN_BOTH);
+
+        $reader = new PmtilesReader($file);
+        $location = $reader->findTile(...TileFixtures::TILE_IN_BOTH);
+        self::assertNotNull($location);
+
+        // region ist größer als city: der alte Offset läge mitten in fremden Daten.
+        copy(TileFixtures::DIR . '/region.pmtiles', $file . '.new');
+        rename($file . '.new', $file);
+        clearstatcache();
+
+        self::assertThrows('replaced', static fn () => $reader->read(...$location));
+
+        // Die nächste Anfrage sieht das neue Archiv ganz.
+        self::assertSame(TileFixtures::body('region', ...TileFixtures::TILE_IN_BOTH), gzdecode((string) new PmtilesReader($file)->getTile(...TileFixtures::TILE_IN_BOTH)));
+    }
+
+    /**
+     * Gleiche Größe, gleiche Sekunde: ohne die Inode im Schlüssel bekäme das neue Archiv den alten Kopf.
+     */
+    #[RequiresPhpExtension('apcu')]
+    public function testReplacedArchiveOfTheSameSizeAndTimeGetsItsOwnCacheEntry(): void
+    {
+        if (!apcu_enabled()) {
+            self::markTestSkipped('APCu ist für die Kommandozeile abgeschaltet (apc.enable_cli).');
+        }
+
+        $file = $this->tmp . '/area.pmtiles';
+        copy(TileFixtures::DIR . '/city.pmtiles', $file);
+        $mtime = filemtime($file);
+        self::assertSame(14, new PmtilesReader($file)->header()['maxZoom']);
+
+        // Byte 101 des Kopfes ist die größte Zoomstufe.
+        file_put_contents($file . '.new', substr_replace(file_get_contents($file), "\x0D", 101, 1));
+        rename($file . '.new', $file);
+        touch($file, $mtime);
+        clearstatcache();
+
+        self::assertSame(13, new PmtilesReader($file)->header()['maxZoom']);
     }
 
     public function testVerifyDetectsTruncatedArchive(): void
@@ -167,6 +224,108 @@ class PmtilesReaderTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         new PmtilesReader($this->tmp . '/short.pmtiles')->verify();
+    }
+
+    public function testVerifyComparesTheDirectoriesWithTheHeader(): void
+    {
+        // Kopf ab Byte 8: elf uint64. Nummer 7 ist die Länge der Kacheldaten, Nummer 8 die Zahl der Kacheln.
+        foreach ([[72, 62, 'according to the header'], [64, 1000, 'beyond the tile data']] as [$position, $value, $message]) {
+            self::assertThrows($message, fn () => new PmtilesReader($this->patched('city', $position, pack('P', $value)))->verify());
+        }
+    }
+
+    public function testTileBeyondTheEndOfATruncatedArchiveThrows(): void
+    {
+        $bytes = file_get_contents(TileFixtures::DIR . '/city.pmtiles');
+        file_put_contents($this->tmp . '/short.pmtiles', substr($bytes, 0, 4000));
+        $reader = new PmtilesReader($this->tmp . '/short.pmtiles');
+
+        // Der Kopf ist da, das Archiv aber nicht vollständig.
+        self::assertSame(14, $reader->header()['maxZoom']);
+
+        self::assertThrows('shorter', $reader->assertComplete(...));
+        self::assertThrows('cannot read', static fn () => $reader->getTile(...TileFixtures::TILE_IN_BOTH));
+    }
+
+    public static function hugeLengths(): array
+    {
+        // Position im Kopf, Wert, Aufruf. Der Kopf hat keine Prüfsumme: ein gekipptes Bit genügt.
+        return [
+            'Wurzelverzeichnis 4 TiB' => [16, "\0\0\0\0\0\4\0\0", 'header'],
+            'Wurzelverzeichnis 2^63 - 1' => [16, "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F", 'header'],
+            'Wurzelverzeichnis negativ' => [16, "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", 'header'],
+            'Metadaten 4 TiB' => [32, "\0\0\0\0\0\4\0\0", 'metadata'],
+            'Metadaten hinter dem Ende' => [24, "\0\0\0\0\0\4\0\0", 'metadata'],
+            'Kacheldaten 4 TiB' => [64, "\0\0\0\0\0\4\0\0", 'verify'],
+        ];
+    }
+
+    /**
+     * fread() legt seinen Puffer vorab an: ohne Prüfung gegen die Dateigröße endete das
+     * in einem Speicherfehler, den kein catch abfängt – 500 statt nächstem Archiv.
+     */
+    #[DataProvider('hugeLengths')]
+    public function testHugeLengthInTheHeaderThrowsInsteadOfExhaustingMemory(int $position, string $value, string $call): void
+    {
+        $reader = new PmtilesReader($this->patched('city', $position, $value), useApcu: false);
+
+        $this->expectException(\RuntimeException::class);
+        $reader->$call();
+    }
+
+    /**
+     * Kaputte Verzeichnisse dürfen nur als \RuntimeException enden – nie als PHP-Warnung
+     * (im Debug-Modus eine ErrorException, an der "catch (\RuntimeException)" vorbeigeht).
+     */
+    public function testMangledDirectoriesOnlyThrowRuntimeExceptions(): void
+    {
+        $valid = array_map(fn (string $slug): string => $this->rootDirectoryBytes($slug), ['world', 'region', 'city']);
+        mt_srand(7);
+        $decoded = 0;
+
+        for ($i = 0; $i < 6000; ++$i) {
+            if (0 === $i % 3) {
+                // Anzahl, dann lauter Fortsetzungsbytes: jeder Varint läuft bis zum Anschlag.
+                $bytes = \chr(mt_rand(0, 16)) . str_repeat("\xFF", mt_rand(0, 80));
+            } else {
+                $bytes = $valid[$i % 3];
+
+                for ($k = mt_rand(1, 4); $k > 0; --$k) {
+                    $bytes[mt_rand(0, \strlen($bytes) - 1)] = \chr(mt_rand(0, 255));
+                }
+
+                $bytes = 0 === mt_rand(0, 3) ? substr($bytes, 0, mt_rand(0, \strlen($bytes))) : $bytes;
+            }
+
+            try {
+                $lists = PmtilesReader::decodeDirectory($bytes);
+                $packed = PmtilesReader::packDirectory($lists);
+            } catch (\RuntimeException) {
+                continue;
+            }
+
+            self::assertSame(8 * \count($lists[0]), \strlen($packed[0]));
+            ++$decoded;
+        }
+
+        // Nicht jede Veränderung macht ein Verzeichnis ungültig.
+        self::assertGreaterThan(100, $decoded);
+    }
+
+    public function testDirectoryMustEndExactlyAtItsLastEntry(): void
+    {
+        // Ein Eintrag: ID 5, Lauflänge 1, Länge 7, Offset 0 (gespeichert als 1).
+        self::assertSame([[5], [1], [7], [0]], PmtilesReader::decodeDirectory("\x01\x05\x01\x07\x01"));
+
+        $this->expectException(\RuntimeException::class);
+        PmtilesReader::decodeDirectory("\x01\x05\x01\x07\x01\x00");
+    }
+
+    public function testPackingRejectsValuesThatDoNotFit(): void
+    {
+        foreach ([[[1], [1 << 32], [1], [0]], [[1], [1], [1 << 32], [0]], [[1], [1], [1], [9.3e18]]] as $directory) {
+            self::assertThrows('out of range', static fn () => PmtilesReader::packDirectory($directory));
+        }
     }
 
     public function testDamagedDirectoryThrows(): void
@@ -211,15 +370,47 @@ class PmtilesReaderTest extends TestCase
     }
 
     /**
+     * Wie expectException(), aber mehrfach je Test und mit einer Aussage, wenn nichts geworfen wird.
+     */
+    private static function assertThrows(string $message, callable $call): void
+    {
+        try {
+            $call();
+        } catch (\RuntimeException $exception) {
+            self::assertStringContainsString($message, $exception->getMessage());
+
+            return;
+        }
+
+        self::fail("Keine RuntimeException mit \"$message\".");
+    }
+
+    /**
      * Dekodiert das Wurzelverzeichnis unabhängig vom Reader-Objekt.
      *
      * @return array{0: list<int>, 1: list<int>, 2: list<int>, 3: list<int>}
      */
     private function rootDirectory(string $slug): array
     {
+        return PmtilesReader::decodeDirectory($this->rootDirectoryBytes($slug));
+    }
+
+    private function rootDirectoryBytes(string $slug): string
+    {
         $file = TileFixtures::DIR . "/$slug.pmtiles";
         $header = new PmtilesReader($file)->header();
 
-        return PmtilesReader::decodeDirectory(gzdecode(file_get_contents($file, false, null, $header['rootDirectoryOffset'], $header['rootDirectoryLength'])));
+        return gzdecode(file_get_contents($file, false, null, $header['rootDirectoryOffset'], $header['rootDirectoryLength']));
+    }
+
+    /**
+     * Kopie eines Testarchivs mit überschriebenen Bytes.
+     */
+    private function patched(string $slug, int $position, string $bytes): string
+    {
+        $file = $this->tmp . "/$slug-$position.pmtiles";
+        file_put_contents($file, substr_replace(file_get_contents(TileFixtures::DIR . "/$slug.pmtiles"), $bytes, $position, \strlen($bytes)));
+
+        return $file;
     }
 }
