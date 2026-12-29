@@ -5,6 +5,7 @@ namespace App\Tests\Tiles;
 use App\Service\Tiles\PmtilesReader;
 use App\Service\Tiles\TileIndex;
 use App\Service\Tiles\TileIndexBuilder;
+use App\Service\Tiles\TileRequestLog;
 use App\Service\Tiles\UpstreamTemplate;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Log\AbstractLogger;
@@ -27,7 +28,7 @@ class TileHttpTest extends WebTestCase
     protected function setUp(): void
     {
         $this->dir = TileFixtures::tempDir();
-        TileFixtures::setEnv(['TILES_DIR' => $this->dir, 'TILES_HOST' => self::HOST, 'TILES_PUBLIC_URL' => '']);
+        TileFixtures::setEnv(['TILES_DIR' => $this->dir, 'TILES_STATS_DIR' => $this->dir . '/stats', 'TILES_HOST' => self::HOST, 'TILES_PUBLIC_URL' => '']);
 
         TileFixtures::copyTo($this->dir);
         new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
@@ -395,6 +396,79 @@ class TileHttpTest extends WebTestCase
         self::assertGreaterThan(0, $calls->count);
     }
 
+    public function testRequestsAreCountedForTheArchiveThatAnswered(): void
+    {
+        $this->storeTemplate();
+        $etag = $this->tile(TileFixtures::TILE_IN_BOTH)->headers->get('ETag');
+        self::assertSame(304, $this->tile(TileFixtures::TILE_IN_BOTH, ['HTTP_IF_NONE_MATCH' => $etag])->getStatusCode());
+        // Fehlt in city, kommt aus region – und zählt nur dort.
+        self::assertSame(200, $this->tile(TileFixtures::TILE_CITY_HOLE)->getStatusCode());
+        self::assertSame(204, $this->tile(TileFixtures::TILE_REGION_HOLE)->getStatusCode());
+        self::assertSame(200, $this->tile([3, 4, 2])->getStatusCode());
+        self::assertSame(302, $this->tile(TileFixtures::TILE_OUTSIDE)->getStatusCode());
+
+        self::assertSame(['14 city', '14 city', '14 region', '14 region', '3 world', '14 _upstream'], $this->countedRequests());
+    }
+
+    public function testMissWithoutUpstreamTemplateCountsLikeARedirect(): void
+    {
+        self::assertSame(404, $this->tile(TileFixtures::TILE_OUTSIDE)->getStatusCode());
+        self::assertSame(['14 _upstream'], $this->countedRequests());
+    }
+
+    public function testDamagedArchiveIsNotCountedAsTheAnswer(): void
+    {
+        foreach (['city', 'region'] as $slug) {
+            $bytes = file_get_contents($this->dir . "/$slug.pmtiles");
+            file_put_contents($this->dir . "/$slug.pmtiles", substr($bytes, 0, (int) (\strlen($bytes) / 3)));
+        }
+
+        $this->storeTemplate();
+        $this->collectLogs();
+
+        self::assertSame(302, $this->tile(TileFixtures::TILE_IN_BOTH)->getStatusCode());
+        self::assertSame(['14 _upstream'], $this->countedRequests());
+    }
+
+    public function testOtherRequestsAreNotCounted(): void
+    {
+        $this->storeTemplate();
+        $this->client->request('HEAD', '/14/8647/5294.pbf');
+        $this->client->request('GET', '/planet');
+        $this->client->request('GET', '/14/8647/5294.png');
+        $this->tile([15, 17294, 10588]);
+        $this->tile([3, 8, 0]);
+        $this->client->request('GET', '/14/8647/5294.pbf', server: ['HTTP_HOST' => 'maps.jetzt']);
+
+        self::assertSame([], $this->countedRequests());
+    }
+
+    /**
+     * Vor kernel.terminate hat der Client seine Kachel noch nicht; bis dahin darf nichts geschrieben sein.
+     */
+    public function testNothingIsWrittenBeforeTheResponseIsSent(): void
+    {
+        $before = null;
+        static::getContainer()->get('event_dispatcher')->addListener(KernelEvents::TERMINATE, function () use (&$before): void {
+            $before = $this->countedRequests();
+        }, 4096);
+
+        $this->tile(TileFixtures::TILE_IN_BOTH);
+
+        self::assertSame([], $before);
+        self::assertSame(['14 city'], $this->countedRequests());
+    }
+
+    public function testTileIsServedWhenCountingIsImpossible(): void
+    {
+        // Eine Datei, wo das Verzeichnis sein müsste: weder anlegen noch schreiben klappt, auch nicht als root.
+        file_put_contents($this->dir . '/stats', '');
+        $logger = $this->collectLogs();
+
+        self::assertSame(200, $this->tile(TileFixtures::TILE_IN_BOTH)->getStatusCode());
+        self::assertSame([], $logger->records);
+    }
+
     /**
      * Der Listener greift nur seine beiden Pfade; alles andere auf dem
      * Kachel-Host verhält sich wie auf der Hauptseite.
@@ -427,6 +501,20 @@ class TileHttpTest extends WebTestCase
         $this->client->request('GET', \sprintf('/%d/%d/%d.pbf', ...$tile), server: $server);
 
         return $this->client->getResponse();
+    }
+
+    /**
+     * @return list<string> "<Zoomstufe> <Gebiet>" je gezählter Anfrage; prüft nebenbei, dass sonst nur der Tag dasteht
+     */
+    private function countedRequests(): array
+    {
+        $lines = @file($this->dir . '/stats/' . TileRequestLog::FILE, \FILE_IGNORE_NEW_LINES) ?: [];
+
+        return array_map(static function (string $line): string {
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2} \d{1,2} [a-z_-]+$/D', $line);
+
+            return substr($line, 11);
+        }, $lines);
     }
 
     /**

@@ -197,7 +197,7 @@ curl -X POST https://127.0.0.1:8000/api/static-map \
 
 ## Tile Mirror (tiles.maps.jetzt)
 
-Vector tiles for the areas we care about, served from our own host instead of OpenFreeMap. The tiles come from [PMTiles](https://docs.protomaps.com/pmtiles/) archives cut out of the OpenFreeMap planet; everything outside those areas is redirected to OpenFreeMap. There is no database involved in this step: the archive files and their JSON sidecars are the source of truth.
+Vector tiles for the areas we care about, served from our own host instead of OpenFreeMap. The tiles come from [PMTiles](https://docs.protomaps.com/pmtiles/) archives cut out of the OpenFreeMap planet; everything outside those areas is redirected to OpenFreeMap. Serving tiles involves no database: the archive files and their JSON sidecars are the source of truth. Only the [request statistics](#request-statistics) end up in one.
 
 ### How it answers
 
@@ -232,6 +232,7 @@ The content type is `application/vnd.mapbox-vector-tile`: it is the registered t
 | `TILES_HOST` | `tiles.maps.jetzt` | Host that serves tiles (compared with the request's host, without port) |
 | `TILES_PUBLIC_URL` | empty | Base of the tile URL in the TileJSON, e.g. `https://tiles.maps.jetzt`. Empty: the request's scheme and `TILES_HOST`, without port |
 | `TILES_DIR` | `var/tiles` | Archives, sidecars, index, upstream template |
+| `TILES_STATS_DIR` | `var/tiles-stats` | Request log, see [Request statistics](#request-statistics). Must be writable by the PHP-FPM user |
 | `TILES_SOURCE` | `latest` | Planet archive (URL or path) for extraction; `latest` resolves the newest version |
 | `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
 | `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
@@ -277,6 +278,12 @@ php bin/console app:tiles:extract duene --region=duene.geojson --minzoom=10
 # Refresh the redirect target (cron, hourly)
 php bin/console app:tiles:upstream
 
+# Move the logged requests into the database (cron, every five minutes)
+php bin/console app:tiles:stats-flush
+
+# How often were tiles requested, per area, in the last 7 and 30 days? (--zoom: split by zoom level)
+php bin/console app:tiles:stats
+
 # Rebuild the index after copying or deleting archives by hand, or after a round with --no-index
 php bin/console app:tiles:index
 
@@ -307,6 +314,44 @@ curl -s https://btrfs.openfreemap.com/files.txt | grep -o 'areas/planet/[0-9_]*_
 Pass `--source=<url or path>` (or set `TILES_SOURCE`) to pin a version, e.g. to extract all areas from the same planet.
 
 OpenFreeMap's tile URLs carry the version (`/planet/20261220_080001_pt/{z}/{x}/{y}.pbf`) and old versions are removed. Redirects therefore use a template that `app:tiles:upstream` reads from the upstream TileJSON and stores in `_upstream.json`; the request path never touches the network. A template older than 24 hours is not used any more (answer: `404`), so run the command from cron.
+
+### Request statistics
+
+Which areas are worth refreshing more often, which cities are missing? Every answered tile request appends one line such as `2026-12-29 14 hamburg` to `TILES_STATS_DIR/requests.log`: day (UTC), zoom level, area. No IP address, user agent, referrer or tile coordinates are stored. `app:tiles:stats-flush` adds the lines up in the table `tile_request_count`, one row per day, area and zoom level.
+
+| Answer | Counted as |
+|---|---|
+| `200`, `304`, `204` | a request for the area whose archive answered (`204`: the area knows that the tile is empty) |
+| `302` | redirected (`_upstream` in the table) |
+| `404` because the redirect template is missing or too old | redirected as well: the tile was wanted and is not here |
+| `404` for `z` above 14 or impossible `x`/`y`, `HEAD`, `/planet`, other hosts | not counted |
+
+Create the table once with `php bin/console doctrine:migrations:migrate`. If the tables were created by hand as described under Setup, the first migration would fail on them; run only this one instead: `php bin/console doctrine:migrations:execute --up 'DoctrineMigrations\Version20261229120000'`. Then add to the crontab **of the user PHP-FPM runs as** (the command renames, seals and deletes files that the web processes created):
+
+```cron
+*/5 * * * * cd /path/to/maps-jetzt && APP_ENV=prod php bin/console app:tiles:stats-flush > /dev/null
+```
+
+Only the success message is discarded. Errors and warnings go to stderr, so cron mails them if `MAILTO` and a mail system are set up; otherwise redirect stderr to a log file (`2>> /path/to/file.log`).
+
+Put `TILES_STATS_DIR` on a local file system, outside the release directory if deployments replace `var/`, and not inside `TILES_DIR`: the web processes must be able to write here, and must not be able to write there.
+
+What the numbers do not show:
+
+- Tiles that the browser or a CDN takes from its cache never reach the server. Tiles are cacheable for a day, so the numbers say how often tiles were fetched, not how often they were looked at, and regular visitors are under-represented. Redirects are cacheable for only five minutes and therefore count higher in comparison.
+- Redirected requests are known per zoom level only, not by place. They show how much is missing, not which city.
+- Requests the client cancels while the tile is being sent are often missing: PHP ends the script when the connection is gone, before it counts. This happens when a map is panned or zoomed quickly, and mostly to large tiles.
+- Bots and visitors are not told apart.
+- Where areas overlap, only the one that answered is counted.
+
+How it behaves when something goes wrong:
+
+- Counting happens after the response has been sent (PHP-FPM). A directory that is not writable or a full disk costs statistics, never a tile, and is not logged.
+- If the cron job never runs, the log stops growing at 64 MB (about three million requests) and further requests are not counted; the next flush warns about it.
+- If the flush fails or is killed, the file it was working on stays behind as `requests.<id>.log` and the next run finishes it first, without counting anything twice. While the database is down there is at most one such file next to the active log, so 128 MB in total.
+- A second flush at the same time steps aside. Unreadable lines are skipped and reported.
+
+Measured on the development machine (macOS, PHP-FPM behind Caddy, `APP_ENV=prod`, with and without counting alternating request by request, 45 KB tile): with all settings from the next section the client waits 918 µs without and 917 µs with counting (median of 4000 pairs), without them 1532 and 1538 µs. The PHP worker is busy about 0.1 ms longer after the response, almost all of it for opening and closing the file. Linux was not measured. A request writes 15 to 25 bytes, about 220 KB per 10,000 requests; the database sees one small transaction per flush.
 
 ### Pointing the map style at the mirror
 
@@ -364,11 +409,11 @@ apc.shm_size=128M
 - With preloading, PHP-FPM has to be restarted on every deployment (as always with `opcache.preload`).
 - Also measured and dropped because they did not pay off: stopping `kernel.response` for tile requests (0.02 ms, and tile responses would skip every other response listener), stopping `kernel.terminate` (nothing), and moving the listener in front of Symfony's `DebugHandlersListener` (nothing).
 - `TILES_HOST` is read at runtime; changing it needs no cache clear.
-- Set `TILES_HOST` and `TILES_DIR` explicitly, e.g. in `.env.local` before `composer dump-env prod`, even if the values equal the defaults. A variable that is not in the environment is resolved through Symfony's env loaders on every request and only then falls back to the default from `services.yaml`: measured 4–5 µs per request for the two together (210 against 215 µs for a redirect, all settings on).
+- Set `TILES_HOST`, `TILES_DIR` and `TILES_STATS_DIR` explicitly, e.g. in `.env.local` before `composer dump-env prod`, even if the values equal the defaults. A variable that is not in the environment is resolved through Symfony's env loaders on every request and only then falls back to the default from `services.yaml`: measured 4–5 µs per request for the first two together (210 against 215 µs for a redirect, all settings on).
 
 ### Tests
 
-The tile tests need neither database nor network: `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
+The tile tests need neither a database server nor network (the statistics tests use an SQLite file, so `pdo_sqlite` must be loaded): `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
 
 ## Project Structure
 
@@ -382,6 +427,7 @@ src/
     ApiWriteAuthenticationSubscriber.php  # Bearer token check for writing API requests
   Entity/
     Heatmap.php                   # Heatmap container with optional viewport
+    TileRequestCount.php          # Tile requests per day, area and zoom
     HeatmapPolyline.php           # Polyline in heatmap (LINESTRING, SRID 3857)
   Service/
     GooglePolylineDecoder.php     # Decodes Google Encoded Polylines

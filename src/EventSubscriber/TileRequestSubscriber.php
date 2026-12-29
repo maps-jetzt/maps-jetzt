@@ -2,12 +2,14 @@
 
 namespace App\EventSubscriber;
 
+use App\Service\Tiles\TileRequestLog;
 use App\Service\Tiles\TileResponder;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
 
 /**
@@ -25,6 +27,9 @@ use Symfony\Component\HttpKernel\KernelEvents;
  * Encore baut dafür jedes Mal seinen Cache und einen HTTP-Client zusammen. Eine
  * Kachelanfrage kommt bei keinem von ihnen vorbei – es gibt nichts aufzuräumen.
  *
+ * Gezählt wird in kernel.terminate: unter PHP-FPM hat der Client seine Kachel
+ * dann schon, eine langsame Platte hält sie nicht auf.
+ *
  * Alles andere auf dem Host (/maps/..., /api/...) und jeder andere Host laufen
  * unverändert durch den Router.
  */
@@ -34,6 +39,7 @@ class TileRequestSubscriber implements EventSubscriberInterface
 
     public function __construct(
         private readonly TileResponder $responder,
+        private readonly TileRequestLog $log,
         #[Autowire('%tiles.host%')]
         private readonly string $host,
     ) {
@@ -45,6 +51,7 @@ class TileRequestSubscriber implements EventSubscriberInterface
             // Nach DebugHandlersListener (2048), vor Sitzung (128) und Router (32).
             KernelEvents::REQUEST => ['onRequest', 512],
             KernelEvents::FINISH_REQUEST => ['onFinishRequest', 1024],
+            KernelEvents::TERMINATE => 'onTerminate',
         ];
     }
 
@@ -74,6 +81,17 @@ class TileRequestSubscriber implements EventSubscriberInterface
         if ($this->answered === $event->getRequest()) {
             $this->answered = null;
             $event->stopPropagation();
+        }
+    }
+
+    public function onTerminate(TerminateEvent $event): void
+    {
+        $request = $event->getRequest();
+        $countAs = $request->attributes->get(TileResponder::COUNT_AS);
+
+        // HEAD holt keine Kachel; so fragen Überwachungen, nicht Karten.
+        if (null !== $countAs && $request->isMethod('GET')) {
+            $this->log->append(...$countAs);
         }
     }
 }
