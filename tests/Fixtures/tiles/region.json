@@ -1,0 +1,21 @@
+{
+    "slug": "region",
+    "name": "Region",
+    "kind": "area",
+    "bbox": [
+        9.8,
+        53.4,
+        10.2,
+        53.6
+    ],
+    "minzoom": 0,
+    "maxzoom": 14,
+    "source": "https://btrfs.openfreemap.com/areas/planet/20261220_080001_pt/tiles.pmtiles",
+    "source_version": "20261220_080001_pt",
+    "osm_date": "2026-12-20",
+    "extracted_at": "2026-12-28T12:00:00+00:00",
+    "region": false,
+    "criticalmass": null,
+    "file_size": 50850,
+    "tile_count": 452
+}

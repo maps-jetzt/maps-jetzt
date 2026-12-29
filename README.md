@@ -7,6 +7,7 @@ A geospatial web application for visualizing heatmaps of GPS tracks and generati
 - **Heatmap Visualization** -- Aggregate encoded polylines into heatmaps, rendered from MVT vector tiles with a glow effect, selectable color schemes and clickable tracks
 - **Static Map Generation** -- Create PNG or WebP images with polylines and FontAwesome markers via API
 - **API Documentation** -- Swagger UI at `/api/doc` with full OpenAPI specs
+- **Tile Mirror** -- Vector tiles for selected areas from PMTiles archives on `tiles.maps.jetzt`, everything else redirected to OpenFreeMap
 
 ## Tech Stack
 
@@ -193,6 +194,181 @@ curl -X POST https://127.0.0.1:8000/api/static-map \
 ```
 
 `width` and `height` must be between 100 and 2000 pixels, `format` is `png` (default) or `webp`, and a request may contain up to 100 elements. The response is JSON with the URL of the generated image. Images are cached by content hash in `public/maps/`.
+
+## Tile Mirror (tiles.maps.jetzt)
+
+Vector tiles for the areas we care about, served from our own host instead of OpenFreeMap. The tiles come from [PMTiles](https://docs.protomaps.com/pmtiles/) archives cut out of the OpenFreeMap planet; everything outside those areas is redirected to OpenFreeMap. There is no database involved in this step: the archive files and their JSON sidecars are the source of truth.
+
+### How it answers
+
+Only requests whose host is `TILES_HOST` are handled; the same paths on any other host are ordinary 404s, and every other path on the tiles host (`/maps/...`, `/api/...`) goes through the normal routes.
+
+| Request | Answer |
+|---|---|
+| `GET /{z}/{x}/{y}.pbf`, tile in an archive | `200`, `application/vnd.mapbox-vector-tile`, stored gzip bytes passed through (`Content-Encoding: gzip`), unpacked for clients that do not accept gzip |
+| same, `If-None-Match` matches | `304` |
+| tile in no archive | `302` to the same tile on OpenFreeMap, `Cache-Control: public, max-age=300` |
+| tile in no archive, no fresh upstream template | `404` |
+| tile missing inside an area that was cut by bounding box | `204` (see below) |
+| `z` above 14, or `x`/`y` outside the zoom level | `404` (clients overzoom from z14) |
+| `GET /planet` | TileJSON for the style's source `url` |
+
+All answers carry `Access-Control-Allow-Origin: *`. Tiles get `Cache-Control: public, max-age=86400` and `Vary: Accept-Encoding`: the URLs are not versioned and archives are replaced at most weekly, so a client keeps a tile for a day and then revalidates, which is usually a `304`. The ETag is strong and built from the archive (slug, source version, file time and size) and the tile's offset and length; the gzip and the unpacked representation have different ETags.
+
+Which archive answers:
+
+- Zoom levels up to the base archive's maximum (z7) come from the base archive only.
+- Above that, every area whose bounding box touches the tile is a candidate, newest source version first. If the first candidate does not have the tile, the next one is asked (city areas overlap larger ones).
+- A tile that is missing in the middle of an area cut by `--bbox` does not exist in the planet either, so the answer is `204` (an empty tile for MapLibre and OpenLayers) instead of a redirect that would only miss again. This is never assumed for areas cut by `--region` (tiles outside the polygon are missing on purpose) or for the outermost row and column of an area; those fall through to the next candidate and finally to the redirect.
+- A damaged or missing archive is logged and skipped; the visitor gets the next candidate or the redirect, never a 500. The same happens to the few requests that are in flight while `app:tiles:extract` replaces an archive (with APCu the directories of the old file are never combined with the bytes of the new one). A damaged `_index.php` is logged and treated like a missing one: everything is redirected until `app:tiles:index` has run.
+- Misses are redirected, never proxied through PHP: a proxied miss blocks a worker for 60–80 ms and stalls the local tiles behind it.
+
+The content type is `application/vnd.mapbox-vector-tile`: it is the registered type for vector tiles and the one OpenFreeMap sends, so local and redirected tiles look the same to clients and caches. (The heatmap overlay tiles keep `application/x-protobuf`.)
+
+### Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TILES_HOST` | `tiles.maps.jetzt` | Host that serves tiles (compared with the request's host, without port) |
+| `TILES_PUBLIC_URL` | empty | Base of the tile URL in the TileJSON, e.g. `https://tiles.maps.jetzt`. Empty: the request's scheme and `TILES_HOST`, without port |
+| `TILES_DIR` | `var/tiles` | Archives, sidecars, index, upstream template |
+| `TILES_SOURCE` | `latest` | Planet archive (URL or path) for extraction; `latest` resolves the newest version |
+| `PMTILES_BINARY` | `pmtiles` | [go-pmtiles](https://github.com/protomaps/go-pmtiles/releases) binary |
+| `TILES_UPSTREAM` | `https://tiles.openfreemap.org/planet` | TileJSON that names the current upstream tile URL |
+
+`TILES_DIR` contains, per area, `<slug>.pmtiles` and `<slug>.json`, plus `_index.php` (compiled lookup table) and `_upstream.json` (redirect target). Put it outside the release directory if deployments replace `var/`. Only the deploy user should be able to write there: `_index.php` is PHP code that every tile request includes.
+
+A sidecar looks like this:
+
+```json
+{
+    "slug": "hamburg",
+    "name": "Hamburg",
+    "kind": "area",
+    "bbox": [9.77, 53.42, 10.23, 53.68],
+    "minzoom": 0,
+    "maxzoom": 14,
+    "source": "https://btrfs.openfreemap.com/areas/planet/20261227_080001_pt/tiles.pmtiles",
+    "source_version": "20261227_080001_pt",
+    "osm_date": "2026-12-21",
+    "extracted_at": "2026-12-28T23:24:56+00:00",
+    "region": false,
+    "criticalmass": {"id": null, "slug": "hamburg"},
+    "file_size": 31937023,
+    "tile_count": 653
+}
+```
+
+`kind` is `base` for the world-wide low-zoom archive or `area`; `region` is `true` when the area was cut along a polygon. An archive without sidecar is still served, with bounding box and zoom range from its header; the same fallback applies, with a warning, when the sidecar's `bbox` is not four numbers in the order minLon, minLat, maxLon, maxLat. `app:tiles:index` leaves out archives that are unreadable, truncated or not gzip-compressed vector tiles and names each one in a warning.
+
+### Commands
+
+```bash
+# World z0-7 (once per planet version)
+php bin/console app:tiles:extract world --kind=base --name=World
+
+# An area by bounding box (Hamburg: 653 tiles, 32 MB)
+php bin/console app:tiles:extract hamburg --name=Hamburg --bbox=9.77,53.42,10.23,53.68 \
+    --criticalmass-slug=hamburg
+
+# An area along a polygon, limited zoom range
+php bin/console app:tiles:extract duene --region=duene.geojson --minzoom=10
+
+# Refresh the redirect target (cron, hourly)
+php bin/console app:tiles:upstream
+
+# Rebuild the index after copying or deleting archives by hand, or after a round with --no-index
+php bin/console app:tiles:index
+
+# Which planet version would "latest" use?
+php bin/console app:tiles:latest
+```
+
+`app:tiles:extract` runs `pmtiles extract`, which fetches only the needed byte ranges of the planet archive. The result is written next to the current archive, checked (header, every directory, tile count, file length) and only then renamed into place, followed by the sidecar and the index. If the download fails or the result is incomplete, the previous archive stays untouched. Slugs must match `[a-z0-9-]+`.
+
+A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles keeps running; stop it as well.
+
+For a round over many areas, pass `--no-index` to every extraction and build the index once at the end:
+
+```bash
+php bin/console app:tiles:extract hamburg --bbox=9.77,53.42,10.23,53.68 --no-index
+php bin/console app:tiles:extract berlin --bbox=13.09,52.34,13.76,52.68 --no-index
+php bin/console app:tiles:index
+```
+
+This is not about the time a rebuild takes (0.13 s for 400 archives). The index is a PHP file in the OPcache of the web processes, and every new version leaves the previous one behind as wasted memory until PHP-FPM is reloaded: measured 317 KB per rebuild with 400 areas, so a round that rebuilds after each of 400 areas would waste about 125 MB, the whole default `opcache.memory_consumption`.
+
+OpenFreeMap publishes each planet version under `https://btrfs.openfreemap.com/areas/planet/<version>/tiles.pmtiles` and lists all files in `https://btrfs.openfreemap.com/files.txt`. `app:tiles:latest` picks the highest version that has a `tiles.pmtiles`; by hand:
+
+```bash
+curl -s https://btrfs.openfreemap.com/files.txt | grep -o 'areas/planet/[0-9_]*_pt/tiles.pmtiles' | sort | tail -1
+```
+
+Pass `--source=<url or path>` (or set `TILES_SOURCE`) to pin a version, e.g. to extract all areas from the same planet.
+
+OpenFreeMap's tile URLs carry the version (`/planet/20261220_080001_pt/{z}/{x}/{y}.pbf`) and old versions are removed. Redirects therefore use a template that `app:tiles:upstream` reads from the upstream TileJSON and stores in `_upstream.json`; the request path never touches the network. A template older than 24 hours is not used any more (answer: `404`), so run the command from cron.
+
+### Pointing the map style at the mirror
+
+In `assets/styles/liberty.json` the `openmaptiles` source currently reads `"url": "https://tiles.openfreemap.org/planet"`. Changing it to `"url": "https://tiles.maps.jetzt/planet"` is all it takes: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source stay with OpenFreeMap; they are not mirrored. The tile URL in the TileJSON is `TILES_PUBLIC_URL` if that is set. Otherwise it is the request's scheme plus `TILES_HOST`, never the port from the `Host` header: the document is publicly cacheable for an hour, and a port chosen by one client must not end up in what a shared cache hands to everyone else. Set `TILES_PUBLIC_URL` when the mirror is reached on a non-standard port (local trial: `TILES_PUBLIC_URL=http://127.0.0.1:8130`) or behind a TLS-terminating proxy; without it the proxy case needs `SYMFONY_TRUSTED_PROXIES`, otherwise the URL says `http`.
+
+The proxy must pass the original `Host` header on, because tiles are only served when the request's host equals `TILES_HOST`. A proxy that rewrites `Host` and sends `X-Forwarded-Host` instead gets a `404` unless `SYMFONY_TRUSTED_HEADERS` includes `x-forwarded-host` (it is not among Symfony's defaults).
+
+### Deployment and performance
+
+The web server must send every request for the tiles host to `public/index.php` (the bundled `.htaccess` does). A tile request is dominated by booting Symfony, not by reading the tile, so the settings below matter more than anything in the tile code.
+
+Measured on the development machine (PHP 8.5.1, `php -S`, `APP_ENV=prod`, OPcache on, one request at a time, 46 KB tile from a 32 MB city archive unless noted). "In PHP" is the median time from script start to shutdown over 1500 requests; "ab" is the median of `ab -c 1 -n 2000` including the TCP connection. PHP-FPM behind a web server was not measured; expect the same ranking with different absolute numbers.
+
+How the request is answered (this is in the code):
+
+| Variant | In PHP | Files loaded |
+|---|---|---|
+| Route + controller | 0.87 ms | 238 |
+| Listener on `kernel.request`, before router and session | 0.70 ms | 208 |
+| Listener, and `kernel.finish_request` stopped for tile requests | 0.60 ms | 167 |
+
+The last step skips the clean-up listeners of router, locale and Webpack Encore, which a tile request never used; Encore's listener alone builds a cache pool and an HTTP client on every request. After it, no HttpClient, router, Twig or Doctrine service is instantiated for a tile (of Doctrine only the bundle class that the kernel creates at boot).
+
+Deployment settings, each one alone on top of the 0.60 ms, and all together:
+
+| Setting | In PHP |
+|---|---|
+| `composer dump-autoload --classmap-authoritative` | 0.40 ms |
+| `opcache.preload=config/preload.php` | 0.35 ms |
+| `composer dump-env prod` | 0.55 ms |
+| APCu loaded | 0.50 ms (archive with leaf directories: 1.00 → 0.52 ms) |
+| `opcache.validate_timestamps=0` | 0.61 ms (no gain) |
+| classmap + preload + dump-env + APCu | 0.20 ms |
+
+End to end with `ab`: 1.03 ms for route + controller without any of the settings, 0.33 ms for the listener with all of them (the controller with all of them: 0.47 ms).
+
+What that means for a deployment:
+
+```bash
+composer install --no-dev --classmap-authoritative
+composer dump-env prod
+APP_ENV=prod php bin/console cache:warmup
+```
+
+```ini
+; php.ini / FPM pool
+opcache.preload=/path/to/maps-jetzt/config/preload.php
+opcache.preload_user=www-data
+extension=apcu
+apc.shm_size=128M
+```
+
+- **APCu** is optional; the code uses it when it is loaded. Without it every request decodes the archive's directory again, which costs about 0.1 ms for a city and 0.5 ms for an archive with leaf directories (318,000 tiles, the bounding box of Germany). With it the decoded directories live in shared memory as packed strings, 24 bytes per tile entry: about 9 MB for an archive with 318,000 tiles. The default `apc.shm_size=32M` holds Germany plus a few cities; the 128M above leaves room for more. A full cache makes requests slower, not wrong. The redirect template is kept in APCu as well, for one minute: reading and decoding `_upstream.json` on every miss cost 19 µs of a redirect's 215 µs (all settings on, compared request by request over 4000 pairs). After `app:tiles:upstream` the web processes therefore keep redirecting to the previous template for up to a minute.
+- **`opcache.validate_timestamps=0`** is *not* recommended here: no measurable gain, and the index is a PHP file that the console rewrites. With the default (`validate_timestamps=1`, `revalidate_freq=2`) FPM picks up a new index within two seconds. If timestamps are switched off anyway, reload PHP-FPM after every `app:tiles:extract` and `app:tiles:index`.
+- With preloading, PHP-FPM has to be restarted on every deployment (as always with `opcache.preload`).
+- Also measured and dropped because they did not pay off: stopping `kernel.response` for tile requests (0.02 ms, and tile responses would skip every other response listener), stopping `kernel.terminate` (nothing), and moving the listener in front of Symfony's `DebugHandlersListener` (nothing).
+- `TILES_HOST` is read at runtime; changing it needs no cache clear.
+- Set `TILES_HOST` and `TILES_DIR` explicitly, e.g. in `.env.local` before `composer dump-env prod`, even if the values equal the defaults. A variable that is not in the environment is resolved through Symfony's env loaders on every request and only then falls back to the default from `services.yaml`: measured 4–5 µs per request for the two together (210 against 215 µs for a redirect, all settings on).
+
+### Tests
+
+The tile tests need neither database nor network: `php bin/phpunit tests/Tiles tests/Command`. They run on three small synthetic archives in `tests/Fixtures/tiles` (see the README there for how they were generated and checked against go-pmtiles). The APCu path is only exercised when the extension is loaded with `apc.enable_cli=1`.
 
 ## Project Structure
 
