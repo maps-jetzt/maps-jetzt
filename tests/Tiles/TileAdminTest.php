@@ -22,6 +22,8 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Security\Http\Event\AuthenticationTokenCreatedEvent;
 
 /**
@@ -157,7 +159,8 @@ class TileAdminTest extends WebTestCase
 
         $this->post('/admin/register/options', ['token' => $old], 403);
         $this->post('/admin/register/options', ['token' => $new]);
-        self::assertGreaterThan(time() + 14 * 60, (int) $this->connection()->fetchOne('SELECT expires_at FROM tile_admin_invitation'));
+        // Eine Viertelstunde, nicht länger. Ein paar Sekunden Spielraum für den Testlauf.
+        self::assertEqualsWithDelta(time() + 15 * 60, (int) $this->connection()->fetchOne('SELECT expires_at FROM tile_admin_invitation'), 10);
     }
 
     /**
@@ -209,10 +212,26 @@ class TileAdminTest extends WebTestCase
         $passkey->counter = 4;
         $this->post('/admin/login', $passkey->get($this->post('/admin/login/options')), 401);
 
-        // Eine Aufgabe zum Registrieren taugt nicht zum Anmelden, und Unsinn ist ein Fehlschlag, kein Absturz.
+        // Unsinn ist ein Fehlschlag, kein Absturz.
         $this->post('/admin/login', ['id' => []], 401);
         $this->client->request('POST', '/admin/login', server: ['CONTENT_TYPE' => 'application/json'], content: '{kaputt');
         self::assertResponseStatusCodeSame(401);
+    }
+
+    /**
+     * Die beiden Aufgaben sind nicht austauschbar, auch wenn sonst alles stimmt.
+     */
+    public function testChallengesOnlyFitTheirOwnCeremony(): void
+    {
+        $passkey = $this->register($this->invite());
+        $token = $this->invite();
+
+        $registration = $this->post('/admin/register/options', ['token' => $token]);
+        $this->post('/admin/login', $passkey->get(['challenge' => $registration['challenge'], 'rpId' => self::HOST]), 401);
+
+        $login = $this->post('/admin/login/options');
+        $this->post('/admin/register', new SoftwareAuthenticator(self::ORIGIN)->create(['challenge' => $login['challenge']] + $registration) + ['token' => $token], 400);
+        self::assertSame(1, $this->passkeyCount());
     }
 
     /**
@@ -428,7 +447,19 @@ class TileAdminTest extends WebTestCase
         $this->client->request('GET', '/admin');
         self::assertResponseIsSuccessful();
 
+        // Die nächste Anfrage im selben Prozess, hier an die Hauptseite.
+        $this->client->request('GET', '/gibt/es/nicht', server: ['HTTP_HOST' => 'maps.jetzt']);
+        self::assertStringNotContainsString('no-store', $this->client->getResponse()->headers->get('Cache-Control'));
+        self::assertNotSame('noindex, nofollow', $this->client->getResponse()->headers->get('X-Robots-Tag'));
+
+        // Hinter TileRequestSubscriber hört für eine Kachel niemand mehr zu, auch nicht Firewall und WebAuthn-Bundle.
+        $heard = [];
+        self::getContainer()->get('event_dispatcher')->addListener(KernelEvents::RESPONSE, static function (ResponseEvent $event) use (&$heard): void {
+            $heard[] = $event->getRequest()->getPathInfo();
+        }, 10000);
+        $this->client->request('GET', '/admin/login');
         $this->client->request('GET', '/14/8647/5294.pbf');
+        self::assertSame(['/admin/login'], $heard);
         $response = $this->client->getResponse();
         self::assertSame(200, $response->getStatusCode());
         self::assertSame('max-age=86400, public', $response->headers->get('Cache-Control'));
@@ -436,6 +467,16 @@ class TileAdminTest extends WebTestCase
         self::assertSame([], $response->headers->getCookies());
         self::assertFalse($this->client->getRequest()->hasSession());
         self::assertNull($this->client->getRequest()->attributes->get('_firewall_context'));
+    }
+
+    /**
+     * Das WebAuthn-Bundle bringt den Serializer mit, der Fehlerseiten sonst überall nach dem Accept-Kopf ausgäbe.
+     */
+    public function testErrorPagesOfOtherHostsStayHtml(): void
+    {
+        $this->client->request('GET', '/gibt/es/nicht', server: ['HTTP_HOST' => 'maps.jetzt', 'HTTP_ACCEPT' => 'application/json']);
+        self::assertResponseStatusCodeSame(404);
+        self::assertResponseHeaderSame('Content-Type', 'text/html; charset=UTF-8');
     }
 
     public function testOverviewShowsAgeRequestsAndStatus(): void
@@ -454,8 +495,11 @@ class TileAdminTest extends WebTestCase
         file_put_contents($this->dir . '/beschaedigt.pmtiles', substr(file_get_contents($this->dir . '/city.pmtiles'), 0, 3000));
         $this->remember('20261227_080001_pt');
 
-        $this->requests(1, 'region', 20);
-        $this->requests(10, 'region', 1000);
+        // An den Rändern der Zeiträume: sieben Tage sind heute und die sechs davor, 30 entsprechend.
+        $this->requests(6, 'region', 20);
+        $this->requests(7, 'region', 1000);
+        $this->requests(29, 'region', 300);
+        $this->requests(30, 'region', 7);
         $this->requests(1, 'city', 30);
         $this->requests(10, 'geloescht', 5);
         $this->requests(1, TileRequestLog::UPSTREAM, 50);
@@ -476,20 +520,30 @@ class TileAdminTest extends WebTestCase
 
         $days = (int) new \DateTimeImmutable('2026-12-20', new \DateTimeZone('UTC'))->diff(new \DateTimeImmutable('today', new \DateTimeZone('UTC')))->days;
         self::assertSame("$days Tage 20.12.26", $rows['Region'][2]);
-        self::assertSame(['20', '1.020'], [$rows['Region'][4], $rows['Region'][5]]);
+        self::assertSame(['20', '1.320'], [$rows['Region'][4], $rows['Region'][5]]);
 
         // Meistgefragte der letzten sieben Tage zuerst, andere Spalten auf Wunsch.
         self::assertSame(['Stadt', 'Region'], \array_slice(array_keys($rows), 0, 2));
         self::assertSame(['Region', 'Stadt'], \array_slice(array_keys($this->rows($this->client->request('GET', '/admin?sort=month'))), 0, 2));
         self::assertSame(['Beschaedigt', 'Verschwunden', 'Nachgelegt', 'Region'], \array_slice(array_keys($this->rows($this->client->request('GET', '/admin?sort=status'))), 0, 4));
 
-        foreach (['name', 'age', 'size', 'quatsch'] as $sort) {
-            $this->client->request('GET', '/admin?sort=' . $sort);
-            self::assertResponseIsSuccessful();
+        // Älteste und größte zuerst, Unbekanntes ans Ende, bei Gleichstand nach Name.
+        foreach ([
+            'name' => ['Beschaedigt', 'geloescht', 'Nachgelegt', 'Ohnestand', 'Region', 'Stadt', 'Verschwunden', 'Welt'],
+            'age' => ['Region', 'Welt', 'Beschaedigt', 'Nachgelegt', 'Stadt', 'Verschwunden', 'geloescht', 'Ohnestand'],
+            'size' => ['Region', 'Welt', 'Nachgelegt', 'Ohnestand', 'Stadt', 'Beschaedigt', 'geloescht', 'Verschwunden'],
+            'quatsch' => array_keys($rows),
+        ] as $sort => $expected) {
+            self::assertSame($expected, array_keys($this->rows($this->client->request('GET', '/admin?sort=' . $sort))), $sort);
         }
 
+        self::assertSame(
+            ['Gebiet' => 'name', 'Alter' => 'age', 'Größe' => 'size', '7 Tage' => 'week', '30 Tage' => 'month', 'Status' => 'status'],
+            array_map(static fn (string $url): string => substr($url, \strlen('/admin?sort=')), array_column($crawler->filter('.areas thead a')->extract(['_text', 'href']), 1, 0)),
+        );
+
         self::assertSame(['27.12.2026', '50 in 7 Tagen'], $crawler->filter('.card .h4')->each(static fn (Crawler $node): string => $node->text()));
-        self::assertStringContainsString('395 in 30 Tagen, 27 % aller Anfragen', $crawler->filter('.card')->eq(1)->text());
+        self::assertStringContainsString('395 in 30 Tagen, 23 % aller Anfragen', $crawler->filter('.card')->eq(1)->text());
     }
 
     /**
