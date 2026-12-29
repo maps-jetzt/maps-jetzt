@@ -443,6 +443,22 @@ class TileHttpTest extends WebTestCase
         self::assertSame([], $this->countedRequests());
     }
 
+    /**
+     * Vor kernel.terminate hat der Client seine Kachel noch nicht; bis dahin darf nichts geschrieben sein.
+     */
+    public function testNothingIsWrittenBeforeTheResponseIsSent(): void
+    {
+        $before = null;
+        static::getContainer()->get('event_dispatcher')->addListener(KernelEvents::TERMINATE, function () use (&$before): void {
+            $before = $this->countedRequests();
+        }, 4096);
+
+        $this->tile(TileFixtures::TILE_IN_BOTH);
+
+        self::assertSame([], $before);
+        self::assertSame(['14 city'], $this->countedRequests());
+    }
+
     public function testTileIsServedWhenCountingIsImpossible(): void
     {
         // Eine Datei, wo das Verzeichnis sein müsste: weder anlegen noch schreiben klappt, auch nicht als root.
