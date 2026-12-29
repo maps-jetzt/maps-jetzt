@@ -29,6 +29,8 @@ class TilesExtractCommand extends Command
 {
     private const array WORLD = [-180.0, -85.0511287, 180.0, 85.0511287];
     private const int BASE_MAXZOOM = 7;
+    /** go-pmtiles schreibt laufend; eine so lange unberührte Zwischendatei gehört zu keinem Lauf mehr. */
+    private const int STALE_AFTER = 3600;
 
     public function __construct(
         private readonly TileIndexBuilder $builder,
@@ -55,7 +57,8 @@ class TilesExtractCommand extends Command
             ->addOption('maxzoom', null, InputOption::VALUE_REQUIRED, 'Maximum zoom level (default for "base": ' . self::BASE_MAXZOOM . ')')
             ->addOption('source', null, InputOption::VALUE_REQUIRED, 'Planet archive as URL or path, "latest" looks up the newest version (default: TILES_SOURCE)')
             ->addOption('criticalmass-id', null, InputOption::VALUE_REQUIRED, 'City id at criticalmass.in')
-            ->addOption('criticalmass-slug', null, InputOption::VALUE_REQUIRED, 'City slug at criticalmass.in');
+            ->addOption('criticalmass-slug', null, InputOption::VALUE_REQUIRED, 'City slug at criticalmass.in')
+            ->addOption('no-index', null, InputOption::VALUE_NONE, 'Do not rebuild the index (for a batch of extractions: run app:tiles:index once at the end)');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -108,6 +111,14 @@ class TilesExtractCommand extends Command
         try {
             if (!is_dir($this->dir) && !@mkdir($this->dir, 0775, true) && !is_dir($this->dir)) {
                 throw new \RuntimeException('Cannot create tile directory: ' . $this->dir);
+            }
+
+            // Ein abgeschossener Lauf (Signal, Cron-Zeitlimit) kommt nicht mehr zum Aufräumen und
+            // ließe sonst bis zu einer Archivgröße liegen – bei jedem Abbruch unter neuem Namen.
+            foreach (glob($this->dir . '/{.,}*.tmp', \GLOB_BRACE) ?: [] as $leftover) {
+                if (@filemtime($leftover) < time() - self::STALE_AFTER) {
+                    @unlink($leftover);
+                }
             }
 
             $source = (string) ($input->getOption('source') ?? $this->defaultSource);
@@ -165,7 +176,9 @@ class TilesExtractCommand extends Command
             }
 
             TileIndexBuilder::writeAtomically($this->dir . '/' . $slug . '.json', json_encode($sidecar, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE) . "\n");
-            $result = $this->builder->rebuild();
+            // Jeder neue Index lässt im OPcache der Web-Prozesse den alten als Abfall zurück (bei 400
+            // Gebieten 317 KB): eine Runde über alle Gebiete baut ihn besser einmal am Ende.
+            $result = $input->getOption('no-index') ? null : $this->builder->rebuild();
         } catch (ExceptionInterface|\RuntimeException $exception) {
             @unlink($temporary);
             $output->writeln('<error>' . $exception->getMessage() . '</error>');
@@ -173,11 +186,18 @@ class TilesExtractCommand extends Command
             return Command::FAILURE;
         }
 
-        foreach ($result['warnings'] as $warning) {
+        foreach ($result['warnings'] ?? [] as $warning) {
             $output->writeln("<comment>$warning</comment>");
         }
 
-        $output->writeln(\sprintf('<info>%s: %d tiles, %.1f MB, version %s. %d archives in the index.</info>', $slug, $tiles, $sidecar['file_size'] / 1048576, $sidecar['source_version'] ?? 'unknown', \count($result['areas'])));
+        $output->writeln(\sprintf(
+            '<info>%s: %d tiles, %.1f MB, version %s. %s</info>',
+            $slug,
+            $tiles,
+            $sidecar['file_size'] / 1048576,
+            $sidecar['source_version'] ?? 'unknown',
+            null === $result ? 'Index not rebuilt, run app:tiles:index.' : \count($result['areas']) . ' archives in the index.',
+        ));
 
         return Command::SUCCESS;
     }

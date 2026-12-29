@@ -262,7 +262,7 @@ php bin/console app:tiles:extract duene --region=duene.geojson --minzoom=10
 # Refresh the redirect target (cron, hourly)
 php bin/console app:tiles:upstream
 
-# Rebuild the index after copying or deleting archives by hand
+# Rebuild the index after copying or deleting archives by hand, or after a round with --no-index
 php bin/console app:tiles:index
 
 # Which planet version would "latest" use?
@@ -270,6 +270,18 @@ php bin/console app:tiles:latest
 ```
 
 `app:tiles:extract` runs `pmtiles extract`, which fetches only the needed byte ranges of the planet archive. The result is written next to the current archive, checked (header, every directory, tile count, file length) and only then renamed into place, followed by the sidecar and the index. If the download fails or the result is incomplete, the previous archive stays untouched. Slugs must match `[a-z0-9-]+`.
+
+A run that is killed (signal, cron timeout) cannot clean up after itself. Its partial file `.<slug>.<random>.pmtiles.tmp` is removed by the next `app:tiles:extract`, once nothing has written to it for an hour. If only the PHP process is killed, go-pmtiles keeps running; stop it as well.
+
+For a round over many areas, pass `--no-index` to every extraction and build the index once at the end:
+
+```bash
+php bin/console app:tiles:extract hamburg --bbox=9.77,53.42,10.23,53.68 --no-index
+php bin/console app:tiles:extract berlin --bbox=13.09,52.34,13.76,52.68 --no-index
+php bin/console app:tiles:index
+```
+
+This is not about the time a rebuild takes (0.13 s for 400 archives). The index is a PHP file in the OPcache of the web processes, and every new version leaves the previous one behind as wasted memory until PHP-FPM is reloaded: measured 317 KB per rebuild with 400 areas, so a round that rebuilds after each of 400 areas would waste about 125 MB, the whole default `opcache.memory_consumption`.
 
 OpenFreeMap publishes each planet version under `https://btrfs.openfreemap.com/areas/planet/<version>/tiles.pmtiles` and lists all files in `https://btrfs.openfreemap.com/files.txt`. `app:tiles:latest` picks the highest version that has a `tiles.pmtiles`; by hand:
 

@@ -121,6 +121,65 @@ class TilesExtractCommandTest extends TestCase
         self::assertSame([], $this->leftovers());
     }
 
+    /**
+     * Nach einem Signal oder Zeitlimit räumt der abgebrochene Lauf nicht mehr auf; das tut der nächste.
+     */
+    public function testLeftoversOfKilledRunsAreRemovedButRunningOnesAreNot(): void
+    {
+        $stale = [$this->dir . '/.city.0a1b2c3d.pmtiles.tmp', $this->dir . '/.anderswo.99887766.pmtiles.tmp', $this->dir . '/_index.php.0a1b2c3d.tmp'];
+        $running = $this->dir . '/.region.4e5f6a7b.pmtiles.tmp';
+
+        foreach ([...$stale, $running] as $file) {
+            file_put_contents($file, 'halb');
+        }
+
+        foreach ($stale as $file) {
+            touch($file, time() - 2 * 3600);
+        }
+
+        touch($running, time() - 600);
+        clearstatcache();
+
+        $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles'])->assertCommandIsSuccessful();
+
+        self::assertSame(['.region.4e5f6a7b.pmtiles.tmp'], $this->leftovers());
+        self::assertSame(63, new PmtilesReader($this->dir . '/city.pmtiles')->verify());
+    }
+
+    public function testNoIndexLeavesTheIndexToALaterRun(): void
+    {
+        $source = $this->sources . '/20261220_080001_pt/tiles.pmtiles';
+        $this->extract(['slug' => 'region', '--bbox' => '9.8,53.4,10.2,53.6', '--source' => $source])->assertCommandIsSuccessful();
+        $index = file_get_contents($this->dir . '/' . TileIndex::FILE);
+
+        $tester = $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/20261227_080001_pt/tiles.pmtiles', '--no-index' => true]);
+
+        $tester->assertCommandIsSuccessful($tester->getDisplay());
+        self::assertStringContainsString('run app:tiles:index', $tester->getDisplay());
+        self::assertFileExists($this->dir . '/city.pmtiles');
+        self::assertFileExists($this->dir . '/city.json');
+        self::assertSame($index, file_get_contents($this->dir . '/' . TileIndex::FILE));
+
+        // Der Lauf am Ende der Runde nimmt beide auf.
+        self::assertSame(['city', 'region'], array_column(new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild()['areas'], 'slug'));
+    }
+
+    /**
+     * Ausgeliefert werden die gepackten Bytes, wie sie im Archiv liegen: anderes kommt nicht hinein.
+     */
+    public function testResultWithUncompressedTilesIsRejected(): void
+    {
+        mkdir($this->sources . '/roh');
+        // Byte 98 des Kopfes ist die Kompression der Kacheln: 1 = keine.
+        file_put_contents($this->sources . '/roh/tiles.pmtiles', substr_replace(file_get_contents(TileFixtures::DIR . '/city.pmtiles'), "\x01", 98, 1));
+
+        $tester = $this->extract(['slug' => 'city', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/roh/tiles.pmtiles']);
+
+        self::assertSame(1, $tester->getStatusCode());
+        self::assertStringContainsString('gzip-compressed', $tester->getDisplay());
+        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+    }
+
     public function testFirstFailedExtractionLeavesNothingBehind(): void
     {
         $tester = $this->extract(['slug' => 'neu', '--bbox' => '9.95,53.5,10.05,53.56', '--source' => $this->sources . '/fail/tiles.pmtiles']);
