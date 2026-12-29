@@ -50,8 +50,9 @@ final class TileRequestImporter
         }
 
         try {
-            foreach (glob($this->dir . '/requests.*.log') ?: [] as $file) {
-                $this->import($file, $result);
+            // Nicht glob(): das läse Klammern oder Sterne im Verzeichnisnamen als Muster.
+            foreach (preg_grep('/^requests\.[0-9a-f]{16}\.log$/D', scandir($this->dir) ?: []) as $name) {
+                $this->import($this->dir . '/' . $name, $result);
             }
 
             $active = $this->dir . '/' . TileRequestLog::FILE;

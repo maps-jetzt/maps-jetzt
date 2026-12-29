@@ -160,6 +160,16 @@ class TileStatisticsTest extends KernelTestCase
         self::assertSame(7, $this->importer->flush()['requests']);
     }
 
+    public function testLeftoverFileIsFoundWhateverTheDirectoryIsCalled(): void
+    {
+        $stats = $this->dir . '/stats[1]*{a,b}';
+        mkdir($stats);
+        file_put_contents($stats . '/requests.' . self::BATCH . '.log', "2026-12-28 14 hamburg\n");
+
+        self::assertSame(1, new TileRequestImporter($this->connection, $stats)->flush()['requests']);
+        self::assertSame(['.', '..', 'flush.lock'], scandir($stats));
+    }
+
     public function testFailureInTheMiddleOfAFileRollsEverythingBack(): void
     {
         $this->connection->executeStatement("CREATE TRIGGER fail BEFORE INSERT ON tile_request_count WHEN NEW.area = 'berlin' BEGIN SELECT RAISE(ABORT, 'voll'); END");
