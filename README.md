@@ -19,7 +19,7 @@ A geospatial web application for visualizing heatmaps of GPS tracks and generati
 | ORM | Doctrine with `jsor/doctrine-postgis` |
 | Frontend | OpenLayers 10, Bootstrap 5.3, Stimulus, Webpack Encore |
 | API Docs | NelmioApiDocBundle (Swagger/OpenAPI) |
-| Heatmap basemap | OpenFreeMap Liberty style (bundled in `assets/styles/liberty.json`, tiles from `tiles.openfreemap.org`) |
+| Heatmap basemap | OpenFreeMap Liberty style (bundled in `assets/styles/liberty.json`, tiles from the [mirror](#tile-mirror-tilesmapsjetzt) `tiles.maps.jetzt`, sprites, glyphs and relief through the proxy `maps.jetzt/tiles/ofm/`) |
 | Static map tiles | OpenStreetMap raster tiles, URL configurable via `STATIC_MAP_TILE_URL` |
 
 ## Requirements
@@ -486,7 +486,7 @@ Run `app:tiles:admin-link` on the server, register a new passkey with the link, 
 
 ### Pointing the map style at the mirror
 
-In `assets/styles/liberty.json` the `openmaptiles` source currently reads `"url": "https://tiles.openfreemap.org/planet"`. Changing it to `"url": "https://tiles.maps.jetzt/planet"` is all it takes: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source stay with OpenFreeMap; they are not mirrored. The tile URL in the TileJSON is `TILES_PUBLIC_URL` if that is set. Otherwise it is the request's scheme plus `TILES_HOST`, never the port from the `Host` header: the document is publicly cacheable for an hour, and a port chosen by one client must not end up in what a shared cache hands to everyone else. Set `TILES_PUBLIC_URL` when the mirror is reached on a non-standard port (local trial: `TILES_PUBLIC_URL=http://127.0.0.1:8130`) or behind a TLS-terminating proxy; without it the proxy case needs `SYMFONY_TRUSTED_PROXIES`, otherwise the URL says `http`.
+In `assets/styles/liberty.json` the `openmaptiles` source reads `"url": "https://tiles.maps.jetzt/planet"`: the TileJSON there names `https://tiles.maps.jetzt/{z}/{x}/{y}.pbf`, zoom 0–14, and the attribution and `vector_layers` of the newest archive. Sprites, glyphs and the `ne2_shaded` raster source are not mirrored. They come through `https://maps.jetzt/tiles/ofm/`, a caching nginx proxy in front of OpenFreeMap that does not pass on visitors' IP addresses (configured on the server, not in this repository). In production `TILES_UPSTREAM=https://maps.jetzt/tiles/ofm/planet` sends redirects for missing tiles there as well. To use the map without the mirror, set the source back to `https://tiles.openfreemap.org/planet`. The tile URL in the TileJSON is `TILES_PUBLIC_URL` if that is set. Otherwise it is the request's scheme plus `TILES_HOST`, never the port from the `Host` header: the document is publicly cacheable for an hour, and a port chosen by one client must not end up in what a shared cache hands to everyone else. Set `TILES_PUBLIC_URL` when the mirror is reached on a non-standard port (local trial: `TILES_PUBLIC_URL=http://127.0.0.1:8130`) or behind a TLS-terminating proxy; without it the proxy case needs `SYMFONY_TRUSTED_PROXIES`, otherwise the URL says `http`.
 
 The proxy must pass the original `Host` header on, because tiles are only served when the request's host equals `TILES_HOST`. A proxy that rewrites `Host` and sends `X-Forwarded-Host` instead gets a `404` unless `SYMFONY_TRUSTED_HEADERS` includes `x-forwarded-host` (it is not among Symfony's defaults).
 
