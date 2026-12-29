@@ -22,7 +22,6 @@ parameters:
     # Öffentliche Adresse für die Kachel-URL im TileJSON, z. B. hinter einem Proxy oder mit Port.
     # Leer: Schema der Anfrage und TILES_HOST, ohne Port.
     env(TILES_PUBLIC_URL): ''
-    tiles.public_url: '%env(TILES_PUBLIC_URL)%'
     # TileJSON von OpenFreeMap: nennt die aktuelle Kachel-Vorlage für Umleitungen (app:tiles:upstream).
     env(TILES_UPSTREAM): 'https://tiles.openfreemap.org/planet'
     tiles.upstream_tilejson: '%env(TILES_UPSTREAM)%'

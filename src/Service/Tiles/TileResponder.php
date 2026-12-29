@@ -33,8 +33,10 @@ final class TileResponder
         private readonly TileIndex $index,
         private readonly UpstreamTemplate $upstream,
         private readonly LoggerInterface $logger,
-        #[Autowire('%tiles.public_url%')]
-        private readonly string $publicUrl = '',
+        // Nur das TileJSON braucht TILES_PUBLIC_URL. Als gewöhnlicher Parameter würde die Variable für
+        // jede Kachel aufgelöst – gemessen 3 bis 4 µs je Anfrage, solange sie nicht gesetzt ist.
+        #[Autowire(service: 'container.getenv')]
+        private readonly \Closure $getEnv,
     ) {
     }
 
@@ -112,7 +114,7 @@ final class TileResponder
         $metadata = $this->index->data()['tilejson'];
         // Das Dokument ist öffentlich cachebar, also nichts hinein, was ein einzelner Client bestimmt:
         // der Host ist hier schon gegen TILES_HOST geprüft, der Port aus dem Host-Kopf wäre es nicht.
-        $base = '' !== $this->publicUrl ? rtrim($this->publicUrl, '/') : $request->getScheme() . '://' . $request->getHost();
+        $base = rtrim((string) ($this->getEnv)('TILES_PUBLIC_URL'), '/') ?: $request->getScheme() . '://' . $request->getHost();
 
         return new Response(json_encode([
             'tilejson' => '3.0.0',
