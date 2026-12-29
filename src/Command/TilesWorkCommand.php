@@ -3,6 +3,7 @@
 namespace App\Command;
 
 use App\Repository\TileCityRepository;
+use App\Service\Tiles\CityMirror;
 use App\Service\Tiles\PlanetListUnusable;
 use App\Service\Tiles\PlanetLocator;
 use App\Service\Tiles\TileAreaNotRefreshable;
@@ -43,6 +44,7 @@ class TilesWorkCommand extends Command
         private readonly TileExtractor $extractor,
         private readonly TileAreaParameters $parameters,
         private readonly TileCityRepository $cities,
+        private readonly CityMirror $mirror,
         private readonly PlanetLocator $planet,
         private readonly TileIndexBuilder $builder,
         private readonly EntityManagerInterface $entityManager,
@@ -171,10 +173,14 @@ class TilesWorkCommand extends Command
     private function delete(string $slug, OutputInterface $output): void
     {
         $this->entityManager->clear();
+        $city = $this->cities->findOneBy(['area' => $slug]);
 
-        // Seit dem Auftrag wieder gewählt.
-        if (true === $this->cities->findOneBy(['area' => $slug])?->isMirrored()) {
+        if (true === $city?->isMirrored()) {
+            // Seit dem Auftrag wieder gewählt.
             $output->writeln("<comment>$slug: mirrored again, not deleted.</comment>");
+        } elseif (null !== $city && $this->mirror->isReplacedByForeign($city)) {
+            // Seit dem Auftrag hat jemand unter dieser Kennung etwas anderes ausgeschnitten.
+            $output->writeln("<comment>$slug: the archive no longer belongs to the city, not deleted.</comment>");
         } else {
             $this->markUnindexed();
             $this->extractor->delete($slug);

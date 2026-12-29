@@ -458,6 +458,23 @@ class TileQueueTest extends KernelTestCase
         self::assertSame([], $this->queue->all());
     }
 
+    public function testAnArchiveCutByHandAfterTheDeletionWasRequestedStays(): void
+    {
+        $this->city(7, 'Hamburg', 'hamburg', false);
+        $this->copyArea('region', 'hamburg', ['criticalmass' => null]);
+        $this->queue->request('hamburg', null, TileQueue::DELETE);
+
+        self::assertStringContainsString('no longer belongs to the city', $this->work()->getDisplay());
+        self::assertFileExists($this->dir . '/hamburg.pmtiles');
+        self::assertSame([], $this->queue->all());
+
+        // Ohne Begleitdatei: ein Löschen, das auf halbem Weg abbrach, wird zu Ende gebracht.
+        unlink($this->dir . '/hamburg.json');
+        $this->queue->request('hamburg', null, TileQueue::DELETE);
+        $this->work();
+        self::assertSame([], glob($this->dir . '/hamburg*'));
+    }
+
     /**
      * Ein Archiv, das jemand auf der Kommandozeile unter demselben Namen ausgeschnitten hat, bleibt unangetastet.
      */
@@ -521,6 +538,7 @@ class TileQueueTest extends KernelTestCase
             new TileExtractor($this->dir, TileFixtures::DIR . '/fake-pmtiles', 0),
             new TileAreaParameters($builder),
             self::getContainer()->get(TileCityRepository::class),
+            $this->mirror(),
             $this->planet(),
             $builder,
             $this->entityManager,

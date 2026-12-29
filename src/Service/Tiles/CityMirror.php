@@ -93,6 +93,14 @@ final class CityMirror
     }
 
     /**
+     * Nennt die Begleitdatei jemand anderen? Fehlt sie, kann auch ein Löschen auf halbem Weg abgebrochen sein.
+     */
+    public function isReplacedByForeign(TileCity $city): bool
+    {
+        return null !== $this->builder->readSidecar($city->getArea()) && $this->isForeign($city, $city->getArea());
+    }
+
+    /**
      * Ein Archiv, das nicht zu dieser Stadt gehört ("world", "germany"), darf sie nicht überschreiben.
      */
     private function freeArea(TileCity $city): string
