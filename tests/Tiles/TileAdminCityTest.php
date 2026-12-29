@@ -226,7 +226,11 @@ class TileAdminCityTest extends WebTestCase
         self::assertStringContainsString('Antibes nicht gewählt. criticalmass.in nennt für diese Stadt keine Koordinaten', $crawler->filter('.alert-danger')->text());
         self::assertSame(['hamburg' => self::VERSION, 'kiel' => self::VERSION], array_column($this->queue()->all(), 'version', 'area'));
 
-        // Noch kein Archiv und noch kein Index: das ist der normale Anfang, kein Alarm.
+        // Ohne Index arbeitet die Warteschlange nichts ab, das muss hier stehen.
+        self::assertStringContainsString('app:tiles:index', $this->client->request('GET', '/admin')->filter('.alert-danger')->text());
+
+        // Noch kein Archiv ist mit Index der normale Anfang, kein Alarm.
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
         $crawler = $this->client->request('GET', '/admin');
         self::assertCount(0, $crawler->filter('.alert-danger'));
         self::assertStringContainsString('noch kein Archiv', $crawler->filter('.areas')->text());

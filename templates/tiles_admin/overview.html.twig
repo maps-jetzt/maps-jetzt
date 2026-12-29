@@ -26,14 +26,14 @@
             {% if unusable == 'directory' %}
                 Das Kachelverzeichnis (TILES_DIR) fehlt oder ist für den Webserver nicht lesbar.
             {% else %}
-                Im Kachelverzeichnis (TILES_DIR) liegt kein Index. Ist es das richtige, ist es eingehängt? Den Index baut app:tiles:index.
+                Im Kachelverzeichnis (TILES_DIR) liegt kein Index. Ist es das richtige, ist es eingehängt? Den Index baut app:tiles:index, vorher arbeitet app:tiles:work nichts ab.
             {% endif %}
             Zurzeit wird keine Kachel von hier ausgeliefert, und die Angaben zu Planet-Stand, Größe und Status sind nicht verlässlich.
         </div>
     {% endif %}
 
-    {% if idle %}
-        <div class="alert alert-warning" role="alert">Aufträge warten seit über einer Viertelstunde. Läuft app:tiles:work im Cron?</div>
+    {% if idle and not unusable %}
+        <div class="alert alert-warning" role="alert">Aufträge warten seit über einer Viertelstunde, oder einer läuft seit über drei Stunden. Läuft app:tiles:work im Cron?</div>
     {% endif %}
 
     <div class="row g-3 mb-3">

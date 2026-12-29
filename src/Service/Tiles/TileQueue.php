@@ -149,11 +149,6 @@ final class TileQueue
         );
     }
 
-    public function hasDone(): bool
-    {
-        return false !== $this->connection->fetchOne("SELECT 1 FROM tile_job WHERE status = 'done' LIMIT 1");
-    }
-
     /**
      * Fehlertexte enthalten, was go-pmtiles ausgegeben hat; PostgreSQL nimmt nur gültiges UTF-8 ohne Nullbyte.
      */

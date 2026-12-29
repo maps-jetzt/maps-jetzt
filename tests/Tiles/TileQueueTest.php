@@ -22,9 +22,12 @@ use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -61,6 +64,9 @@ class TileQueueTest extends KernelTestCase
         $this->entityManager->getConfiguration()->setUseSchemaEditorApi(true);
         new SchemaTool($this->entityManager)->createSchema(array_map($this->entityManager->getClassMetadata(...), [TileCity::class, TileJob::class, TileRequestCount::class]));
         $this->queue = new TileQueue($this->connection);
+
+        // Ohne Index arbeitet die Warteschlange nicht; auf einem neuen Server entsteht er mit der Weltkarte.
+        new TileIndexBuilder(new TileIndex($this->dir), $this->dir)->rebuild();
 
         foreach ([self::OLD => 'region', self::NEW => 'city'] as $version => $slug) {
             mkdir($this->sources . "/areas/planet/$version", recursive: true);
@@ -122,17 +128,28 @@ class TileQueueTest extends KernelTestCase
         self::assertStringContainsString(self::OLD . ' is no longer available', $tester->getDisplay());
         self::assertSame(1, substr_count($tester->getDisplay(), 'no longer available'));
         self::assertSame([self::NEW, self::NEW], [$this->sidecar('region')['source_version'], $this->sidecar('world')['source_version']]);
+        // Der Index entsteht nach dem ersten Gebiet und noch einmal am Ende der Runde.
+        $index = new TileIndex($this->dir)->data();
+        self::assertSame([self::NEW, self::NEW], [$index['areas'][0]['version'], $index['base']['version']]);
     }
 
-    public function testNoAnswerFromOpenFreeMapCostsNoAttempt(): void
+    /**
+     * @param list<string>|null $offered
+     */
+    #[TestWith([null])]
+    #[TestWith([[]], 'Wartungsseite')]
+    public function testNoUsableAnswerFromOpenFreeMapCostsNoAttempt(?array $offered): void
     {
-        TileFixtures::copyTo($this->dir, ['region']);
+        TileFixtures::copyTo($this->dir, ['region', 'world']);
         $this->queue->request('region', self::OLD);
-        $this->offered = null;
+        $this->queue->request('world', self::OLD);
+        $this->offered = $offered;
 
         self::assertSame(Command::FAILURE, $this->work()->getStatusCode());
         self::assertSame(['waiting', 0], [$this->job('region')['status'], $this->job('region')['attempts']]);
+        self::assertSame(['waiting', 0], [$this->job('world')['status'], $this->job('world')['attempts']]);
         self::assertStringContainsString('Cannot look up', $this->job('region')['message']);
+        self::assertSame(1, $this->lookups);
 
         $this->offered = [self::OLD];
         $this->work()->assertCommandIsSuccessful();
@@ -167,6 +184,7 @@ class TileQueueTest extends KernelTestCase
 
         // Neu angefordert beginnt die Zählung von vorn.
         self::assertTrue($this->queue->request('region', self::OLD));
+        self::assertSame(0, $this->job('region')['attempts']);
         $this->work()->assertCommandIsSuccessful();
         self::assertSame(['done', null], [$this->job('region')['status'], $this->job('region')['message']]);
     }
@@ -200,12 +218,52 @@ class TileQueueTest extends KernelTestCase
         self::assertSame(['done', 2], [$this->job('region')['status'], $this->job('region')['attempts']]);
         // Auch was der abgebrochene Lauf vorher fertig hatte, steht jetzt im Index.
         self::assertEqualsCanonicalizing(['city', 'region'], array_column(new TileIndex($this->dir)->data()['areas'], 'slug'));
+        self::assertFileDoesNotExist($this->dir . '/' . TilesWorkCommand::UNINDEXED);
 
         $this->queue->request('region', self::OLD);
         $this->queue->next();
         $this->connection->executeStatement('UPDATE tile_job SET attempts = 3');
         $this->work();
         self::assertSame(['failed', 'The run was aborted.'], [$this->job('region')['status'], $this->job('region')['message']]);
+    }
+
+    /**
+     * Der Lauf stirbt nach dem Abschluss des Auftrags, aber vor dem neuen Index: kein Auftrag "läuft" mehr.
+     */
+    public function testAnIndexThatWasNotRebuiltIsRebuiltByTheNextRun(): void
+    {
+        $this->mirror()->choose([$this->city(7, 'Hamburg', 'hamburg')]);
+        $index = $this->dir . '/' . TileIndex::FILE;
+        $empty = file_get_contents($index);
+        // Die Erfolgsmeldung kommt genau dazwischen. Ein Verzeichnis an dieser Stelle lässt sich nicht ersetzen.
+        $output = new class($index) extends BufferedOutput {
+            public function __construct(private readonly string $index)
+            {
+                parent::__construct();
+            }
+
+            protected function doWrite(string $message, bool $newline): void
+            {
+                if (str_contains($message, ' tiles, ')) {
+                    unlink($this->index);
+                    mkdir($this->index);
+                }
+            }
+        };
+
+        try {
+            $this->command()->run(new ArrayInput([]), $output);
+            self::fail('Der Index hätte sich nicht schreiben lassen dürfen.');
+        } catch (\RuntimeException $exception) {
+            self::assertStringContainsString('Cannot write', $exception->getMessage());
+        }
+
+        self::assertSame('done', $this->job('hamburg')['status']);
+        rmdir($index);
+        file_put_contents($index, $empty);
+
+        $this->work()->assertCommandIsSuccessful();
+        self::assertSame(['hamburg'], array_column(new TileIndex($this->dir)->data()['areas'], 'slug'));
     }
 
     public function testASecondWorkerStepsAside(): void
@@ -298,18 +356,38 @@ class TileQueueTest extends KernelTestCase
     {
         $this->mirror()->choose([$this->city(7, 'Hamburg', 'hamburg')]);
         $this->work()->assertCommandIsSuccessful();
+        // Damit ist kein Auftrag mehr "erledigt": die Warteschlange weiß nicht, dass es schon Archive gab.
+        $this->queue->request('hamburg', self::NEW);
 
-        foreach (glob($this->dir . '/{,_}*', \GLOB_BRACE) as $file) {
-            @unlink($file);
+        foreach (glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE) as $file) {
+            unlink($file);
         }
 
         self::assertSame(Command::FAILURE, $this->refresh()->getStatusCode());
-        $this->queue->request('region', self::OLD);
+        unlink($this->dir . '/' . PlanetLocator::FILE);
         $tester = $this->work();
-        // Der einzige erledigte Auftrag war hamburg.
         self::assertSame(Command::FAILURE, $tester->getStatusCode());
         self::assertStringContainsString('Is it mounted?', $tester->getDisplay());
-        self::assertSame('waiting', $this->job('region')['status']);
+        self::assertSame('waiting', $this->job('hamburg')['status']);
+        self::assertSame([], glob($this->dir . '/{,.}[!.]*', \GLOB_BRACE));
+    }
+
+    /**
+     * Nur wenn niemand arbeitet, soll die Übersicht nach dem Cronjob fragen.
+     */
+    public function testADeadWorkerIsNoticed(): void
+    {
+        $idle = fn (): bool => $this->overview()->build('name')['idle'];
+        $this->queue->request('region', self::OLD);
+        self::assertFalse($idle());
+        $this->connection->executeStatement('UPDATE tile_job SET not_before = ?', [time() - 1000]);
+        self::assertTrue($idle(), 'wartet zu lange');
+
+        $this->queue->request('world', self::OLD);
+        $this->connection->executeStatement("UPDATE tile_job SET status = 'running', started_at = ? WHERE area = 'world'", [time() - 3600]);
+        self::assertFalse($idle(), 'ein großes Gebiet darf dauern');
+        $this->connection->executeStatement("UPDATE tile_job SET started_at = ? WHERE area = 'world'", [time() - 4 * 3600]);
+        self::assertTrue($idle(), 'läuft zu lange');
     }
 
     public function testDeletionLeavesNothingBehindUnlessTheCityWasChosenAgain(): void
@@ -372,8 +450,17 @@ class TileQueueTest extends KernelTestCase
             $this->queue->request($area, null);
         }
 
+        $tester = new CommandTester($this->command());
+        $tester->execute([], ['verbosity' => $verbosity]);
+
+        return $tester;
+    }
+
+    private function command(): TilesWorkCommand
+    {
         $builder = new TileIndexBuilder(new TileIndex($this->dir), $this->dir);
-        $tester = new CommandTester(new TilesWorkCommand(
+
+        return new TilesWorkCommand(
             $this->queue,
             new TileExtractor($this->dir, TileFixtures::DIR . '/fake-pmtiles', 0),
             new TileAreaParameters($builder),
@@ -383,24 +470,23 @@ class TileQueueTest extends KernelTestCase
             $this->entityManager,
             $this->connection,
             $this->dir,
-        ));
-        $tester->execute([], ['verbosity' => $verbosity]);
-
-        return $tester;
+        );
     }
 
     private function refresh(): CommandTester
     {
-        $index = new TileIndex($this->dir);
-        $builder = new TileIndexBuilder($index, $this->dir);
-        $tester = new CommandTester(new TilesRefreshCommand(
-            $this->planet(),
-            new TileAreaOverview($index, $builder, new TileStatistics($this->connection), $this->planet(), self::getContainer()->get(TileCityRepository::class), $this->queue, new TileAreaParameters($builder), $this->dir),
-            $this->queue,
-        ));
+        $tester = new CommandTester(new TilesRefreshCommand($this->planet(), $this->overview(), $this->queue));
         $tester->execute([]);
 
         return $tester;
+    }
+
+    private function overview(): TileAreaOverview
+    {
+        $index = new TileIndex($this->dir);
+        $builder = new TileIndexBuilder($index, $this->dir);
+
+        return new TileAreaOverview($index, $builder, new TileStatistics($this->connection), $this->planet(), self::getContainer()->get(TileCityRepository::class), $this->queue, new TileAreaParameters($builder), $this->dir);
     }
 
     private function mirror(): CityMirror

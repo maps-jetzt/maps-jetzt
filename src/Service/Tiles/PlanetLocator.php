@@ -55,7 +55,7 @@ final class PlanetLocator
         ])->getContent();
 
         if (0 === preg_match_all('#areas/planet/(' . self::VERSION . ')/tiles\.pmtiles#', $index, $matches)) {
-            throw new \RuntimeException('No planet archive listed in ' . $this->indexUrl);
+            throw new PlanetListUnusable('No planet archive listed in ' . $this->indexUrl);
         }
 
         $versions = array_values(array_unique($matches[1]));

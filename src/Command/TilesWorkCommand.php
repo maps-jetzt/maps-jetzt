@@ -3,6 +3,7 @@
 namespace App\Command;
 
 use App\Repository\TileCityRepository;
+use App\Service\Tiles\PlanetListUnusable;
 use App\Service\Tiles\PlanetLocator;
 use App\Service\Tiles\TileAreaNotRefreshable;
 use App\Service\Tiles\TileAreaParameters;
@@ -29,6 +30,8 @@ use Symfony\Contracts\HttpClient\Exception\ExceptionInterface;
 )]
 class TilesWorkCommand extends Command
 {
+    /** Liegt im Kachelverzeichnis, solange der Index nicht alles kennt, was erledigt ist: auch ein Absturz ändert daran nichts. */
+    public const string UNINDEXED = '.unindexed';
     /** Jeder neue Index kostet die Web-Prozesse etwas Speicher (siehe README): in einer langen Runde nicht nach jedem Gebiet. */
     private const int INDEX_INTERVAL = 600;
 
@@ -52,9 +55,10 @@ class TilesWorkCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        // Ist das Verzeichnis nicht eingehängt, liefe sonst der Datenträger darunter voll.
-        if (!is_file($this->dir . '/' . TileIndex::FILE) && $this->queue->hasDone()) {
-            $output->writeln(\sprintf('<error>There is no index in %s although areas were extracted before. Is it mounted? If it really is new or empty, run app:tiles:index first.</error>', $this->dir));
+        // Ist das Verzeichnis nicht eingehängt, liefe sonst der Datenträger darunter voll. Ob es schon einmal
+        // Archive gab, weiß die Datenbank nicht sicher; auf einem neuen Server entsteht der Index mit der Weltkarte.
+        if (!is_file($this->dir . '/' . TileIndex::FILE)) {
+            $output->writeln(\sprintf('<error>There is no index in %s. Is it mounted? If it really is new or empty, run app:tiles:index first.</error>', $this->dir));
 
             return Command::FAILURE;
         }
@@ -69,7 +73,7 @@ class TilesWorkCommand extends Command
 
         try {
             return $this->work($output);
-        } catch (ExceptionInterface $exception) {
+        } catch (ExceptionInterface|PlanetListUnusable $exception) {
             $output->writeln('<error>Cannot look up the planet versions, the next run will retry: ' . $exception->getMessage() . '</error>');
 
             return Command::FAILURE;
@@ -83,12 +87,11 @@ class TilesWorkCommand extends Command
         $this->versions = [];
         $failed = false;
         $indexedAt = 0;
-        $unindexed = false;
 
         // Der abgebrochene Lauf kann vor seinem Ende schon Archive ersetzt haben.
         foreach ($this->queue->recover() as $area) {
             $output->writeln("<comment>$area: the previous run was aborted.</comment>");
-            $unindexed = true;
+            $this->markUnindexed();
         }
 
         try {
@@ -103,14 +106,12 @@ class TilesWorkCommand extends Command
                     } else {
                         $this->extract($slug, $job['version'], $output);
                     }
-
-                    $unindexed = true;
                 } catch (TileAreaNotRefreshable $exception) {
                     $failed = true;
                     $this->queue->fail($slug, $exception->getMessage(), retry: false);
                     $output->writeln("<error>$slug: {$exception->getMessage()}</error>");
                 } catch (\RuntimeException $exception) {
-                    if ($exception instanceof ExceptionInterface) {
+                    if ($exception instanceof ExceptionInterface || $exception instanceof PlanetListUnusable) {
                         $this->queue->release($slug, 'Cannot look up the planet versions: ' . $exception->getMessage());
 
                         throw $exception;
@@ -121,16 +122,12 @@ class TilesWorkCommand extends Command
                     $output->writeln(\sprintf('<error>%s: %s %s</error>', $slug, $exception->getMessage(), $retry ? 'Will be retried later.' : 'No further attempt.'));
                 }
 
-                if ($unindexed && time() - $indexedAt >= self::INDEX_INTERVAL) {
-                    $this->rebuildIndex($output);
+                if (time() - $indexedAt >= self::INDEX_INTERVAL && $this->rebuildIndex($output)) {
                     $indexedAt = time();
-                    $unindexed = false;
                 }
             }
         } finally {
-            if ($unindexed) {
-                $this->rebuildIndex($output);
-            }
+            $this->rebuildIndex($output);
         }
 
         return $failed ? Command::FAILURE : Command::SUCCESS;
@@ -166,6 +163,7 @@ class TilesWorkCommand extends Command
                 $output->write($text, false, OutputInterface::OUTPUT_RAW);
             }
         });
+        $this->markUnindexed();
         $this->queue->finish($slug);
         $output->writeln(\sprintf('<info>%s: %d tiles, %.1f MB, version %s.</info>', $slug, $sidecar['tile_count'], $sidecar['file_size'] / 1048576, $version));
     }
@@ -178,6 +176,7 @@ class TilesWorkCommand extends Command
         if (true === $this->cities->findOneBy(['area' => $slug])?->isMirrored()) {
             $output->writeln("<comment>$slug: mirrored again, not deleted.</comment>");
         } else {
+            $this->markUnindexed();
             $this->extractor->delete($slug);
             $output->writeln("<info>$slug: deleted.</info>");
         }
@@ -185,10 +184,28 @@ class TilesWorkCommand extends Command
         $this->queue->remove($slug);
     }
 
-    private function rebuildIndex(OutputInterface $output): void
+    private function markUnindexed(): void
     {
+        if (!@touch($this->dir . '/' . self::UNINDEXED)) {
+            throw new \RuntimeException('Cannot write to: ' . $this->dir);
+        }
+    }
+
+    /**
+     * @return bool false: der Index kennt schon alles
+     */
+    private function rebuildIndex(OutputInterface $output): bool
+    {
+        if (!file_exists($this->dir . '/' . self::UNINDEXED)) {
+            return false;
+        }
+
         foreach ($this->builder->rebuild()['warnings'] as $warning) {
             $output->writeln("<comment>$warning</comment>");
         }
+
+        @unlink($this->dir . '/' . self::UNINDEXED);
+
+        return true;
     }
 }

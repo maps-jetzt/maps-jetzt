@@ -72,13 +72,16 @@ final class TileAreaOverview
         return [
             'areas' => $areas,
             'due' => \count(array_filter($areas, static fn (array $area): bool => $area['due'])),
-            // Fällige Aufträge, aber seit einer Viertelstunde arbeitet niemand.
-            'idle' => !array_any($jobs, static fn (array $job): bool => 'running' === $job['status']) && array_any($jobs, static fn (array $job): bool => 'waiting' === $job['status'] && $job['not_before'] < time() - 900),
+            // Fällige Aufträge, aber seit einer Viertelstunde arbeitet niemand. Ein Auftrag, der "läuft", zählt nur begrenzt:
+            // liefe der Cronjob noch, hätte er den eines abgestürzten Laufs längst wieder aufgenommen.
+            'idle' => [] === ($running = array_filter($jobs, static fn (array $job): bool => 'running' === $job['status']))
+                ? array_any($jobs, static fn (array $job): bool => 'waiting' === $job['status'] && $job['not_before'] < time() - 900)
+                : array_any($running, static fn (array $job): bool => $job['started_at'] < time() - 3 * 3600),
             // Dann liefert der Spiegel gar nichts aus, und nicht die einzelnen Gebiete sind das Problem.
             'unusable' => match (true) {
                 !is_dir($this->dir) || !is_readable($this->dir) || !is_executable($this->dir) => 'directory',
-                // Eine gewählte Stadt, die noch auf ihr erstes Archiv wartet, vermisst auch keinen Index.
-                array_any($areas, static fn (array $area): bool => 'pending' !== $area['status']) && !is_file($this->dir . '/' . TileIndex::FILE) => 'index',
+                // Auch auf einem neuen Server: ohne Index arbeitet app:tiles:work nichts ab.
+                [] !== $areas && !is_file($this->dir . '/' . TileIndex::FILE) => 'index',
                 default => null,
             },
             'redirected' => ['week' => $week[TileRequestLog::UPSTREAM] ?? 0, 'month' => $month[TileRequestLog::UPSTREAM] ?? 0],
