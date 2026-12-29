@@ -38,7 +38,7 @@ class TileCity
     #[ORM\Column(length: 255)]
     private string $slug;
 
-    /** Kennung des Gebiets und Dateiname des Archivs. Ändert sich nicht mehr, sobald die Stadt gewählt war. */
+    /** Kennung des Gebiets und Dateiname des Archivs. Ändert sich höchstens beim Wählen: wenn dort ein fremdes Archiv liegt. */
     #[ORM\Column(length: 255, unique: true)]
     private string $area;
 

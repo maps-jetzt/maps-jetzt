@@ -17,6 +17,8 @@ final class TileQueue
     public const string EXTRACT = 'extract';
     public const string DELETE = 'delete';
     public const int MAX_ATTEMPTS = 3;
+    /** Als Zahl der Versuche: nach diesem kommt keiner mehr, siehe cancel(). */
+    private const int CANCELLED = self::MAX_ATTEMPTS + 1;
     /** Sekunden bis zum zweiten und bis zum dritten Versuch. */
     private const array RETRY_AFTER = [1 => 600, 2 => 3600];
 
@@ -45,10 +47,11 @@ final class TileQueue
     }
 
     /**
-     * Was noch nicht läuft, findet nicht mehr statt.
+     * Was noch nicht läuft, findet nicht mehr statt; was läuft, darf fertig werden, wird aber nicht wiederholt.
      */
     public function cancel(string $area): void
     {
+        $this->connection->executeStatement("UPDATE tile_job SET attempts = ? WHERE area = ? AND status = 'running'", [self::CANCELLED, $area]);
         $this->connection->executeStatement("DELETE FROM tile_job WHERE area = ? AND status IN ('waiting', 'failed')", [$area]);
     }
 
@@ -103,6 +106,13 @@ final class TileQueue
     public function fail(string $area, string $message, bool $retry = true): bool
     {
         $attempts = (int) $this->connection->fetchOne('SELECT attempts FROM tile_job WHERE area = ?', [$area]);
+
+        if (self::CANCELLED === $attempts) {
+            $this->remove($area);
+
+            return false;
+        }
+
         $retry = $retry && $attempts < self::MAX_ATTEMPTS;
         $this->connection->executeStatement(
             'UPDATE tile_job SET status = ?, message = ?, not_before = ?, finished_at = ? WHERE area = ?',
@@ -117,6 +127,7 @@ final class TileQueue
      */
     public function release(string $area, string $message): void
     {
+        $this->connection->executeStatement('DELETE FROM tile_job WHERE area = ? AND attempts = ?', [$area, self::CANCELLED]);
         $this->connection->executeStatement("UPDATE tile_job SET status = 'waiting', attempts = attempts - 1, message = ? WHERE area = ?", [self::clean($message), $area]);
     }
 

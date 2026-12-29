@@ -46,9 +46,17 @@ final class CityMirror
                     continue;
                 }
 
-                $city->mirror($this->freeArea($city));
+                $area = $this->freeArea($city);
+
+                // Ein laufender Ausschnitt nähme noch den alten Umkreis, ein laufendes Löschen das Archiv gleich wieder weg.
+                if (!$this->queue->request($area, $version)) {
+                    $result['refused'][$city->getName()] = 'Das Gebiet ist gerade in Arbeit. Bitte danach noch einmal versuchen.';
+                    continue;
+                }
+
+                $city->mirror($area);
+                // Die nächste Stadt der Auswahl fragt in der Datenbank, welche Kennungen vergeben sind.
                 $this->entityManager->flush();
-                $this->queue->request($city->getArea(), $version);
                 ++$result['chosen'];
             }
 
@@ -100,8 +108,8 @@ final class CityMirror
 
     private function isForeign(TileCity $city, string $area): bool
     {
-        // Schon einmal gewählt: dann stammt das Archiv unter dieser Kennung von der Stadt.
-        if (null !== $city->isMirrored() && $area === $city->getArea()) {
+        // Solange die Stadt gewählt ist, gehört ihr die Kennung. Danach kann jemand darunter etwas anderes ausgeschnitten haben.
+        if (true === $city->isMirrored() && $area === $city->getArea()) {
             return false;
         }
 

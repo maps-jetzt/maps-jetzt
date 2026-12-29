@@ -373,6 +373,55 @@ class TileQueueTest extends KernelTestCase
     }
 
     /**
+     * Der laufende Ausschnitt nähme noch den alten Umkreis, ein laufendes Löschen das Archiv gleich wieder weg.
+     */
+    public function testACityIsNotChosenWhileItsAreaIsBeingWorkedOn(): void
+    {
+        $city = $this->city(7, 'Hamburg', 'hamburg');
+        $this->mirror()->choose([$city]);
+        $this->queue->next();
+        $this->mirror()->drop([$city]);
+
+        $result = $this->mirror()->choose([$city, $this->city(8, 'Kiel', 'kiel')]);
+
+        self::assertSame([1, ['Hamburg']], [$result['chosen'], array_keys($result['refused'])]);
+        $this->entityManager->clear();
+        self::assertFalse($this->entityManager->find(TileCity::class, 7)->isMirrored());
+        self::assertTrue($this->entityManager->find(TileCity::class, 8)->isMirrored());
+    }
+
+    public function testChoosingAChosenCityChangesNothing(): void
+    {
+        $city = $this->city(7, 'Hamburg', 'hamburg');
+        $this->mirror()->choose([$city]);
+        $this->work();
+
+        self::assertSame(['chosen' => 0, 'refused' => []], $this->mirror()->choose([$this->entityManager->find(TileCity::class, 7)]));
+        self::assertSame('done', $this->job('hamburg')['status']);
+    }
+
+    /**
+     * Zurückgezogen, während er lief: der Versuch darf gelingen, aber es kommt kein weiterer.
+     */
+    public function testAJobCancelledWhileRunningIsNotRetried(): void
+    {
+        foreach (['fail', 'release', 'recover'] as $end) {
+            $this->queue->request('region', self::OLD);
+            $this->queue->next();
+            $this->queue->cancel('region');
+            self::assertSame('running', $this->job('region')['status']);
+            'recover' === $end ? $this->queue->recover() : $this->queue->$end('region', 'kaputt');
+            self::assertNull($this->queue->find('region'), $end);
+        }
+
+        $this->queue->request('region', self::OLD);
+        $this->queue->next();
+        $this->queue->cancel('region');
+        $this->queue->finish('region');
+        self::assertSame('done', $this->job('region')['status']);
+    }
+
+    /**
      * Nur wenn niemand arbeitet, soll die Übersicht nach dem Cronjob fragen.
      */
     public function testADeadWorkerIsNoticed(): void
@@ -424,6 +473,13 @@ class TileQueueTest extends KernelTestCase
         $this->mirror()->choose([$foreign, $own]);
 
         self::assertSame(['world-city-8', 'hamburg'], [$foreign->getArea(), $own->getArea()]);
+
+        // Auch dann nicht, wenn die Stadt schon einmal gewählt war und das Archiv danach entstand.
+        $this->mirror()->drop([$own]);
+        $this->copyArea('region', 'hamburg', ['criticalmass' => null]);
+        self::assertFalse($this->mirror()->hasArchive($own));
+        $this->mirror()->choose([$own]);
+        self::assertSame('hamburg-7', $own->getArea());
     }
 
     public function testMissingTablesAreExplained(): void
