@@ -97,6 +97,7 @@ The application is now available at `https://127.0.0.1:8000`.
 | Route | Description |
 |---|---|
 | `/heatmap/{identifier}` | Heatmap visualization for a specific identifier |
+| `https://heat.maps.jetzt/{identifier}` | The same page under its short address |
 | `/api/doc` | Swagger UI with API documentation |
 
 ### CLI Commands
@@ -165,6 +166,8 @@ curl -X POST https://127.0.0.1:8000/api/heatmaps/my-heatmap/polylines \
 | `POST` | `/api/static-map` | Generate a map image with polylines and markers |
 | `GET` | `/maps/{filename}` | Fetch a generated image |
 | `DELETE` | `/api/maps/{filename}` | Delete a generated image |
+
+On `static.maps.jetzt` the same endpoints have short addresses: `POST /`, `GET /{filename}` and `DELETE /{filename}`. Generating and deleting need a token there as well.
 
 **Generate a static map:**
 

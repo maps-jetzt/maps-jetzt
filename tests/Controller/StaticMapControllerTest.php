@@ -120,4 +120,78 @@ class StaticMapControllerTest extends WebTestCase
 
         self::assertSame(404, $client->getResponse()->getStatusCode());
     }
+
+    public function testSubdomainNeedsTokenToo(): void
+    {
+        $client = static::createClient([], ['HTTP_HOST' => 'static.maps.jetzt']);
+        $file = $this->fakeMap();
+
+        $client->request('POST', '/', server: ['CONTENT_TYPE' => 'application/json'], content: json_encode(self::MARKER_MAP));
+        self::assertSame(401, $client->getResponse()->getStatusCode());
+
+        $client->request('DELETE', '/' . basename($file));
+        self::assertSame(401, $client->getResponse()->getStatusCode());
+        self::assertFileExists($file);
+
+        unlink($file);
+    }
+
+    public function testSubdomainGeneratesServesAndDeletes(): void
+    {
+        $client = static::createClient([], ['HTTP_HOST' => 'static.maps.jetzt']);
+        $map = self::MARKER_MAP;
+        $map['width'] = 400 + random_int(0, 50);
+        $client->request('POST', '/', server: self::AUTH + ['CONTENT_TYPE' => 'application/json'], content: json_encode($map));
+        self::assertSame(200, $client->getResponse()->getStatusCode(), (string) $client->getResponse()->getContent());
+
+        $name = basename(json_decode((string) $client->getResponse()->getContent(), true)['url']);
+        $client->request('GET', '/' . $name);
+        self::assertSame(200, $client->getResponse()->getStatusCode());
+        self::assertSame('image/png', $client->getResponse()->headers->get('Content-Type'));
+
+        $client->request('DELETE', '/' . $name, server: self::AUTH);
+        self::assertSame(204, $client->getResponse()->getStatusCode());
+    }
+
+    public function testShortAddressesExistOnlyOnTheirSubdomain(): void
+    {
+        $client = static::createClient([], ['HTTP_HOST' => 'maps.jetzt']);
+        $file = $this->fakeMap();
+
+        $client->request('GET', '/' . basename($file));
+        self::assertSame(404, $client->getResponse()->getStatusCode());
+        $client->request('DELETE', '/' . basename($file), server: self::AUTH);
+        self::assertSame(404, $client->getResponse()->getStatusCode());
+        self::assertFileExists($file);
+
+        unlink($file);
+    }
+
+    /**
+     * Ohne Datenbank: nur die Zuordnung der Adressen.
+     */
+    public function testHeatmapSubdomainRoute(): void
+    {
+        $router = static::getContainer()->get('router');
+        $router->getContext()->setHost('heat.maps.jetzt');
+        self::assertSame('app_heatmap_subdomain', $router->match('/criticalmass-hamburg')['_route']);
+        self::assertSame('heatmap_tiles', $router->match('/tiles/heatmaps/criticalmass-hamburg/10/540/330.mvt')['_route']);
+
+        $this->expectException(\Symfony\Component\Routing\Exception\ResourceNotFoundException::class);
+        $router->match('/favicon.ico');
+    }
+
+    private function fakeMap(): string
+    {
+        $dir = static::getContainer()->getParameter('kernel.project_dir') . '/public/maps';
+
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+
+        $file = $dir . '/' . md5('test-' . uniqid('', true)) . '.png';
+        file_put_contents($file, 'fake-png');
+
+        return $file;
+    }
 }
