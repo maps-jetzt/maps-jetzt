@@ -154,24 +154,10 @@ export default class extends Controller {
                 popupEl.innerHTML = `
                     <div class="heatmap-popup-content">
                         <div class="heatmap-popup-hash"><code>${shortHash}</code></div>
-                        <button class="heatmap-popup-delete" type="button">Löschen</button>
                     </div>
                 `;
 
                 overlay.setPosition(evt.coordinate);
-
-                popupEl.querySelector('.heatmap-popup-delete').addEventListener('click', () => {
-                    if (!hash) return;
-                    fetch(`/api/heatmaps/${identifier}/polylines/${hash}`, {
-                        method: 'DELETE',
-                    }).then((res) => {
-                        if (res.ok) {
-                            selectedHash = null;
-                            overlay.setPosition(undefined);
-                            tileSource.refresh();
-                        }
-                    });
-                });
             } else {
                 selectedHash = null;
                 overlay.setPosition(undefined);

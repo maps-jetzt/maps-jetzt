@@ -50,17 +50,3 @@ html, body {
     border-radius: 3px;
     font-size: 13px;
 }
-
-.heatmap-popup-delete {
-    background: #dc3545;
-    color: #fff;
-    border: none;
-    border-radius: 4px;
-    padding: 4px 10px;
-    font-size: 13px;
-    cursor: pointer;
-}
-
-.heatmap-popup-delete:hover {
-    background: #c82333;
-}
