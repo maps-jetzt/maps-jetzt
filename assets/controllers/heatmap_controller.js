@@ -9,6 +9,10 @@ import { apply } from 'ol-mapbox-style';
 import Map from 'ol/Map';
 import Overlay from 'ol/Overlay';
 import libertyStyle from '../styles/liberty.json';
+// Die drei Schnitte, die liberty.json verwendet
+import '@fontsource/noto-sans/400.css';
+import '@fontsource/noto-sans/400-italic.css';
+import '@fontsource/noto-sans/700.css';
 
 const COLOR_SCHEMES = {
     fire:   'rgba(255, 50, 0, 0.15)',
@@ -130,7 +134,8 @@ export default class extends Controller {
             overlays: [overlay],
         });
 
-        apply(baseLayer, libertyStyle);
+        // Schriften liegen im eigenen Build; ohne webfonts: false lädt ol-mapbox-style sie von cdn.jsdelivr.net.
+        apply(baseLayer, libertyStyle, { webfonts: false });
 
         map.on('click', (evt) => {
             let hit = null;

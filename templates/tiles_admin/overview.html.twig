@@ -1,0 +1,147 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% import 'tiles_admin/_macros.html.twig' as format %}
+
+{% block title %}Gebiete – {{ parent() }}{% endblock %}
+
+{% set statuses = {
+    current: ['aktuell', 'success'],
+    outdated: ['veraltet', 'warning'],
+    unknown: ['Stand unklar', 'secondary'],
+    unindexed: ['nicht im Index', 'danger'],
+    missing: ['Archiv fehlt', 'danger'],
+    pending: ['noch kein Archiv', 'secondary'],
+    damaged: ['Archiv beschädigt', 'danger'],
+    removed: ['entfernt', 'secondary'],
+} %}
+
+{% macro age(days) %}{{ days is null ? '–' : days <= 0 ? 'heute' : days == 1 ? '1 Tag' : days ~ ' Tage' }}{% endmacro %}
+{% macro column(label, key, sort) %}<a href="{{ path('tiles_admin_overview', {sort: key}) }}" {% if key == sort %}aria-current="true"{% endif %}>{{ label }}</a>{% if key == sort %}&nbsp;↓{% endif %}{% endmacro %}
+
+{% block content %}
+    <h1 class="h3">Gebiete</h1>
+
+    {% if unusable %}
+        <div class="alert alert-danger" role="alert">
+            {% if unusable == 'directory' %}
+                Das Kachelverzeichnis (TILES_DIR) fehlt oder ist für den Webserver nicht lesbar.
+            {% else %}
+                Im Kachelverzeichnis (TILES_DIR) liegt kein Index. Ist es das richtige, ist es eingehängt? Den Index baut app:tiles:index, vorher arbeitet app:tiles:work nichts ab.
+            {% endif %}
+            Zurzeit wird keine Kachel von hier ausgeliefert, und die Angaben zu Planet-Stand, Größe und Status sind nicht verlässlich.
+        </div>
+    {% endif %}
+
+    {% if idle and not unusable %}
+        <div class="alert alert-warning" role="alert">Aufträge warten seit über einer Viertelstunde, oder einer läuft seit über drei Stunden. Läuft app:tiles:work im Cron?</div>
+    {% endif %}
+
+    <div class="row g-3 mb-3">
+        <div class="col-md-6">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary">Neuester Planet-Stand</h2>
+                {% if planet %}
+                    <div class="h4 mb-1">{{ planet.date ? planet.date|date('d.m.Y', 'UTC') : planet.version }}</div>
+                    <div class="small text-body-secondary text-break">{{ planet.version }}, geprüft am {{ planet.checked_at|date('d.m.Y H:i') }}</div>
+                    {% if planet.checked_at < 'now'|date('U') - 172800 %}
+                        <div class="small text-danger">Seit über zwei Tagen nicht geprüft: Läuft app:tiles:latest im Cron, ist OpenFreeMap erreichbar?</div>
+                    {% endif %}
+                {% else %}
+                    <div class="h4 mb-1">unbekannt</div>
+                    {% if not unusable %}<div class="small text-body-secondary">Noch nie geprüft. Das macht app:tiles:latest, am besten täglich im Cron.</div>{% endif %}
+                {% endif %}
+            </div></div>
+        </div>
+        <div class="col-md-6">
+            <div class="card h-100"><div class="card-body">
+                <h2 class="h6 text-body-secondary">Zu OpenFreeMap umgeleitet</h2>
+                <div class="h4 mb-1">{{ format.number(redirected.week) }} <small class="text-body-secondary">in 7 Tagen</small></div>
+                <div class="small text-body-secondary">
+                    {{ format.number(redirected.month) }} in 30 Tagen{% if total.month > 0 %}, {{ (redirected.month / total.month * 100)|number_format(0, ',', '.') }} % aller Anfragen{% endif %}
+                </div>
+            </div></div>
+        </div>
+    </div>
+
+    {% if areas is empty and unusable %}
+        <p>Kein Gebiet bekannt.</p>
+    {% elseif areas is empty %}
+        <p>Es gibt noch keine Gebiete. Wähle <a href="{{ path('tiles_admin_cities') }}">Städte</a> aus oder schneide eines mit app:tiles:extract aus.</p>
+    {% else %}
+        <form method="post" action="{{ path('tiles_admin_areas_refresh_outdated', {sort: sort}) }}" class="mb-3">
+            <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_areas') }}">
+            <button type="submit" class="btn btn-primary" {{ due and not unusable ? '' : 'disabled' }}>Alle veralteten aktualisieren ({{ due }})</button>
+        </form>
+        <table class="table align-middle areas">
+            <thead class="align-bottom">
+            <tr>
+                <th scope="col">{{ _self.column('Gebiet', 'name', sort) }}</th>
+                <th scope="col" class="d-none d-md-table-cell">Art</th>
+                <th scope="col" class="text-end">{{ _self.column('Alter', 'age', sort) }}</th>
+                <th scope="col" class="text-end d-none d-md-table-cell">{{ _self.column('Größe', 'size', sort) }}</th>
+                <th scope="col" class="text-end">Anfragen<br>{{ _self.column('7 Tage', 'week', sort) }}</th>
+                <th scope="col" class="text-end d-none d-md-table-cell">Anfragen<br>{{ _self.column('30 Tage', 'month', sort) }}</th>
+                <th scope="col">{{ _self.column('Status', 'status', sort) }}</th>
+                <th scope="col"><span class="visually-hidden">Aktualisieren</span></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for area in areas %}
+                <tr>
+                    <th scope="row" class="name">
+                        {% if area.city %}<a href="{{ path('tiles_admin_city', {id: area.city.id}) }}">{{ area.name }}</a>{% else %}{{ area.name }}{% endif %}
+
+                        {# Auf dem Telefon ersetzt diese Zeile die ausgeblendeten Spalten. #}
+                        <div class="small fw-normal text-body-secondary d-md-none">
+                            {{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}, {{ format.size(area.size) }}, {{ format.number(area.month) }} <span class="text-nowrap">in 30 Tagen</span>
+                        </div>
+                    </th>
+                    <td class="d-none d-md-table-cell">{{ area.kind == 'base' ? 'Grundkarte' : 'Gebiet' }}</td>
+                    <td class="text-end text-nowrap" title="{{ area.version }}">
+                        {{ _self.age(area.days) }}
+                        <div class="small text-body-secondary">{{ area.date ? area.date|date('d.m.y', 'UTC') : area.version }}</div>
+                    </td>
+                    <td class="text-end text-nowrap d-none d-md-table-cell">{{ format.size(area.size) }}</td>
+                    <td class="text-end">{{ format.number(area.week) }}</td>
+                    <td class="text-end d-none d-md-table-cell">{{ format.number(area.month) }}</td>
+                    <td><span class="badge text-wrap text-bg-{{ statuses[area.status][1] }}">{{ statuses[area.status][0] }}</span>{% if area.job.status|default == 'done' %}<div class="small text-body-secondary" title="{{ area.job.finished_at|date('d.m.Y H:i') }}">fertig {{ area.job.finished_at|date('d.m.') }}</div>{% endif %}</td>
+                    <td class="text-end">
+                        {# Nach einem Fehlschlag wartet der Auftrag bis zu einer Stunde: wer die Ursache behoben hat, darf sofort neu anfangen. #}
+                        {% set retry = area.job.status|default == 'waiting' and area.job.action == 'extract' and area.job.attempts > 0 %}
+                        {% if area.status != 'removed' and not area.blocked and (retry or area.job.status|default not in ['waiting', 'running']) %}
+                            <form method="post" action="{{ path('tiles_admin_area_refresh', {sort: sort}) }}">
+                                <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_areas') }}">
+                                <input type="hidden" name="area" value="{{ area.slug }}">
+                                <button type="submit" class="btn btn-sm btn-outline-primary" title="Aktualisieren" aria-label="{{ area.name }} aktualisieren"><span class="d-md-none" aria-hidden="true">↻</span><span class="d-none d-md-inline" aria-hidden="true">Aktualisieren</span></button>
+                            </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% set dropped = area.city and area.city.mirrored is same as(false) and area.status not in ['removed', 'missing'] %}
+                {# Eigene Zeile über die ganze Breite: ein Fehlertext passt in keine Spalte. #}
+                {% set open = area.job and area.job.status != 'done' %}
+                {% if open or dropped or (area.blocked and area.status != 'removed') %}
+                    <tr class="note">
+                        <td colspan="8" class="small">
+                            {{ include('tiles_admin/_job.html.twig', {job: open ? area.job : null}, with_context = false) }}
+                            {% if dropped %}<div class="text-body-secondary">Stadt abgewählt: Das Archiv wird weiter ausgeliefert, aber nicht mehr mit allen anderen aktualisiert.</div>{% endif %}
+                            {% if area.blocked and area.status != 'removed' %}<div class="text-body-secondary">Von hier aus nicht aktualisierbar: {{ area.blocked }}</div>{% endif %}
+                        </td>
+                    </tr>
+                {% endif %}
+            {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+
+    <p class="small text-body-secondary">
+        Alter: Tage seit dem Planet-Stand, aus dem das Gebiet stammt. Anfragen zählen nach UTC-Tagen einschließlich heute;
+        was app:tiles:stats-flush noch nicht übertragen hat, fehlt. Kacheln aus dem Browser-Cache kommen hier nie an.
+    </p>
+    {% if areas|filter(area => area.status in ['unindexed', 'missing', 'damaged']) is not empty %}
+        <p class="small text-body-secondary">
+            Gebiete, die nicht im Index stehen, fehlen oder beschädigt sind, werden zu OpenFreeMap umgeleitet oder in einem alten Stand ausgeliefert.
+            Einzelheiten nennt app:tiles:index, das den Index zugleich neu baut.
+        </p>
+    {% endif %}
+{% endblock %}

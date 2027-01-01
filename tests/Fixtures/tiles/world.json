@@ -1,0 +1,21 @@
+{
+    "slug": "world",
+    "name": "Welt",
+    "kind": "base",
+    "bbox": [
+        -180,
+        -85.0511287,
+        180,
+        85.0511287
+    ],
+    "minzoom": 0,
+    "maxzoom": 5,
+    "source": "https://btrfs.openfreemap.com/areas/planet/20261220_080001_pt/tiles.pmtiles",
+    "source_version": "20261220_080001_pt",
+    "osm_date": "2026-12-20",
+    "extracted_at": "2026-12-28T12:00:00+00:00",
+    "region": false,
+    "criticalmass": null,
+    "file_size": 14307,
+    "tile_count": 1365
+}

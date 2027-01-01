@@ -1,0 +1,25 @@
+# Einzige Firewall: der Adminbereich des Kachel-Spiegels. Alles andere (Karte, /api, Swagger, Kacheln)
+# passt auf keine Firewall und läuft wie bisher.
+security:
+    providers:
+        tile_admin_passkeys:
+            entity: { class: App\Entity\TileAdminPasskey, property: credentialId }
+
+    firewalls:
+        tiles_admin:
+            pattern: ^/admin(/|$)
+            host: ^%tiles.host%$
+            provider: tile_admin_passkeys
+            custom_authenticators: [App\Security\TileAdminAuthenticator]
+            entry_point: App\Security\TileAdminAuthenticator
+            # Je Passkey und IP-Adresse fünf Versuche pro Minute, je IP-Adresse insgesamt fünfmal so viele.
+            login_throttling:
+                max_attempts: 5
+            logout:
+                path: tiles_admin_logout
+                target: tiles_admin_login
+                enable_csrf: true
+
+    access_control:
+        - { path: '^/admin/(login|register)(/|$)', roles: PUBLIC_ACCESS }
+        - { path: '^/admin(/|$)', roles: ROLE_TILES_ADMIN }

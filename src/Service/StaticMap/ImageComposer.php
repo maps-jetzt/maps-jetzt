@@ -16,6 +16,7 @@ class ImageComposer
     private const string ATTRIBUTION = '© OpenStreetMap contributors';
     private const int ATTRIBUTION_PADDING = 6;
     private const float FONT_SIZE = 10.0;
+    private const int SUPERSAMPLING = 4;
 
     public function __construct(
         private readonly TileCalculator $tileCalculator,
@@ -62,7 +63,6 @@ class ImageComposer
             $destY = (int) ($tileY * $tileSize - $offsetY);
 
             imagecopy($canvas, $tileImage, $destX, $destY, 0, 0, $tileSize, $tileSize);
-            imagedestroy($tileImage);
         }
 
         return $canvas;
@@ -77,7 +77,7 @@ class ImageComposer
         \GdImage $canvas,
         array $coordinates,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
         string $color,
         int $strokeWidth,
     ): void {
@@ -90,29 +90,42 @@ class ImageComposer
         $offsetX = $centerPixel['x'] - $width / 2;
         $offsetY = $centerPixel['y'] - $height / 2;
 
-        // Parse color
+        // Kantenglaettung per Supersampling: Die Linie entsteht in
+        // SUPERSAMPLING-facher Groesse auf einer durchsichtigen Ebene und wird
+        // dann verkleinert auf die Karte gelegt. GDs eigenes Antialiasing
+        // taugt dafuer nicht: Das in PHP gebuendelte GD (Produktion)
+        // ignoriert damit die Linienbreite und zeichnet nur 1 px.
+        $factor = self::SUPERSAMPLING;
+        $overlay = imagecreatetruecolor($width * $factor, $height * $factor);
+        imagealphablending($overlay, false);
+        imagesavealpha($overlay, true);
+        imagefill($overlay, 0, 0, imagecolorallocatealpha($overlay, 0, 0, 0, 127));
+
         $rgb = $this->parseHexColor($color);
-        $lineColor = imagecolorallocate($canvas, $rgb['r'], $rgb['g'], $rgb['b']);
+        $lineColor = imagecolorallocate($overlay, $rgb['r'], $rgb['g'], $rgb['b']);
+        $lineWidth = max(1, $strokeWidth * $factor);
+        imagesetthickness($overlay, $lineWidth);
 
-        // Set line thickness
-        imagesetthickness($canvas, $strokeWidth);
-
-        // Enable anti-aliasing
-        imageantialias($canvas, true);
-
-        // Draw the polyline
         $prevPixel = null;
         foreach ($coordinates as $coord) {
             $pixel = $this->tileCalculator->latLonToPixel($coord[0], $coord[1], $zoom);
-            $x = (int) ($pixel['x'] - $offsetX);
-            $y = (int) ($pixel['y'] - $offsetY);
+            $x = (int) round(($pixel['x'] - $offsetX) * $factor);
+            $y = (int) round(($pixel['y'] - $offsetY) * $factor);
 
             if ($prevPixel !== null) {
-                imageline($canvas, $prevPixel['x'], $prevPixel['y'], $x, $y, $lineColor);
+                imageline($overlay, $prevPixel['x'], $prevPixel['y'], $x, $y, $lineColor);
+            }
+
+            // Runde Gelenke und Enden
+            if ($lineWidth > 2) {
+                imagefilledellipse($overlay, $x, $y, $lineWidth, $lineWidth, $lineColor);
             }
 
             $prevPixel = ['x' => $x, 'y' => $y];
         }
+
+        imagealphablending($canvas, true);
+        imagecopyresampled($canvas, $overlay, 0, 0, 0, 0, $width, $height, $width * $factor, $height * $factor);
     }
 
     /**
@@ -125,7 +138,7 @@ class ImageComposer
         \GdImage $canvas,
         array $elements,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
     ): void {
         // Separate elements by type for proper z-ordering
         $polylines = [];
@@ -157,7 +170,7 @@ class ImageComposer
         \GdImage $canvas,
         MarkerElement $marker,
         BoundingBox $bbox,
-        int $zoom,
+        float $zoom,
     ): void {
         if ($this->markerRenderer === null) {
             return;
@@ -261,24 +274,10 @@ class ImageComposer
 
     private function findFontPath(): ?string
     {
-        // Use configured font path if available
+        // Nur die mitgelieferte Schrift: Systempfade liegen in Produktion
+        // ausserhalb von open_basedir, und schon is_file() darauf wirft dort.
         if ($this->fontPath !== null && is_file($this->fontPath)) {
             return $this->fontPath;
-        }
-
-        // Try common font locations
-        $candidates = [
-            '/System/Library/Fonts/Supplemental/Arial.ttf',        // macOS
-            '/System/Library/Fonts/Helvetica.ttc',                  // macOS
-            '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',     // Linux
-            '/usr/share/fonts/TTF/DejaVuSans.ttf',                 // Arch Linux
-            'C:/Windows/Fonts/arial.ttf',                           // Windows
-        ];
-
-        foreach ($candidates as $path) {
-            if (is_file($path)) {
-                return $path;
-            }
         }
 
         return null;

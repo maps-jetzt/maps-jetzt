@@ -11,7 +11,8 @@ use Symfony\Contracts\HttpClient\HttpClientInterface;
  */
 class TileFetcher
 {
-    private const string USER_AGENT = 'MapsJetzt/1.0 (Static Map Generator)';
+    private const string USER_AGENT = 'maps.jetzt static map generator (+https://maps.jetzt/)';
+    private const float TIMEOUT_SECONDS = 10.0;
 
     public function __construct(
         private readonly HttpClientInterface $httpClient,
@@ -38,6 +39,8 @@ class TileFetcher
                 'headers' => [
                     'User-Agent' => self::USER_AGENT,
                 ],
+                'timeout' => self::TIMEOUT_SECONDS,
+                'max_duration' => self::TIMEOUT_SECONDS,
             ]);
         }
 

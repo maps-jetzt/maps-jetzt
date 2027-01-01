@@ -1,0 +1,24 @@
+{
+    "slug": "city",
+    "name": "Stadt",
+    "kind": "area",
+    "bbox": [
+        9.95,
+        53.5,
+        10.05,
+        53.56
+    ],
+    "minzoom": 0,
+    "maxzoom": 14,
+    "source": "https://btrfs.openfreemap.com/areas/planet/20261227_080001_pt/tiles.pmtiles",
+    "source_version": "20261227_080001_pt",
+    "osm_date": "2026-12-27",
+    "extracted_at": "2026-12-28T12:00:00+00:00",
+    "region": true,
+    "criticalmass": {
+        "id": 1,
+        "slug": "hamburg"
+    },
+    "file_size": 7828,
+    "tile_count": 63
+}

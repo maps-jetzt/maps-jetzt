@@ -32,7 +32,7 @@ class TileCalculator
      *
      * @return array{x: float, y: float}
      */
-    public function latLonToPixel(float $lat, float $lon, int $zoom): array
+    public function latLonToPixel(float $lat, float $lon, float $zoom): array
     {
         $n = 2 ** $zoom;
         $x = ($lon + 180) / 360 * $n * self::TILE_SIZE;
@@ -59,6 +59,33 @@ class TileCalculator
         }
 
         return self::MIN_ZOOM;
+    }
+
+    /**
+     * Stufenloser Zoom, bei dem die Box die Leinwand gerade ausfuellt.
+     *
+     * Ganze Zoomstufen verdoppeln den Massstab; passt eine Strecke knapp
+     * nicht in die naechste Stufe, bleibt sie sonst auf halber Groesse.
+     */
+    public function calculateFractionalZoom(BoundingBox $bbox, int $width, int $height): float
+    {
+        $min = $this->latLonToPixel($bbox->maxLat, $bbox->minLon, 0);
+        $max = $this->latLonToPixel($bbox->minLat, $bbox->maxLon, 0);
+
+        $pixelWidth = abs($max['x'] - $min['x']);
+        $pixelHeight = abs($max['y'] - $min['y']);
+
+        $zoom = (float) self::MAX_ZOOM;
+
+        if ($pixelWidth > 0) {
+            $zoom = min($zoom, log($width / $pixelWidth, 2));
+        }
+
+        if ($pixelHeight > 0) {
+            $zoom = min($zoom, log($height / $pixelHeight, 2));
+        }
+
+        return max((float) self::MIN_ZOOM, $zoom);
     }
 
     /**

@@ -1,0 +1,17 @@
+{# job: Zeile aus TileQueue oder null #}
+{% if job %}
+    {% set deleting = job.action == 'delete' %}
+    {% if job.status == 'waiting' %}
+        <div>
+            <span class="badge text-bg-info">wartet</span>
+            {{ deleting ? 'Löschen' : 'Aktualisierung' }}{% if job.version %} auf {{ job.version }}{% endif %}{% if job.attempts > 0 %}, Versuch {{ job.attempts + 1 }} von {{ constant('App\\Service\\Tiles\\TileQueue::MAX_ATTEMPTS') }} ab {{ job.not_before|date('d.m. H:i') }}{% endif %}
+        </div>
+    {% elseif job.status == 'running' %}
+        <div><span class="badge text-bg-primary">läuft</span> {{ deleting ? 'Löschen' : 'Aktualisierung' }}{% if job.version %} auf {{ job.version }}{% endif %} seit {{ job.started_at|date('d.m. H:i') }}</div>
+    {% elseif job.status == 'failed' %}
+        <div><span class="badge text-bg-danger">gescheitert</span> {{ deleting ? 'Löschen' : 'Aktualisierung' }} am {{ job.finished_at|date('d.m. H:i') }}. Ein vorhandenes Archiv ist unverändert.</div>
+    {% else %}
+        <div class="text-body-secondary">Zuletzt aktualisiert am {{ job.finished_at|date('d.m. H:i') }}</div>
+    {% endif %}
+    {% if job.message %}<div class="text-danger text-break">Letzter Fehler: <span lang="en">{{ job.message }}</span></div>{% endif %}
+{% endif %}

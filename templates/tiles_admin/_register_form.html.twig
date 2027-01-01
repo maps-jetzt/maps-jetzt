@@ -1,0 +1,9 @@
+<form data-controller="passkey" data-action="passkey#register"
+      data-passkey-options-url-value="{{ path('tiles_admin_register_options') }}"
+      data-passkey-result-url-value="{{ path('tiles_admin_register_check') }}">
+    <label for="passkey-name" class="form-label">Name, zum Wiedererkennen</label>
+    <input type="text" id="passkey-name" class="form-control mb-3" maxlength="{{ constant('App\\Entity\\TileAdminPasskey::NAME_LENGTH') }}" placeholder="z. B. iPhone oder YubiKey" required data-passkey-target="name">
+    <button type="submit" class="btn btn-primary" data-passkey-target="button">Passkey anlegen</button>
+    <p class="text-danger mt-3" role="alert" data-passkey-target="message"></p>
+    <noscript><p class="text-danger">Passkeys brauchen JavaScript.</p></noscript>
+</form>

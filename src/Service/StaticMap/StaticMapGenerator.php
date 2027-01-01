@@ -81,27 +81,41 @@ class StaticMapGenerator
         // 1. Calculate bounding box from all elements with 10% padding
         $bbox = BoundingBox::fromElements($elements)->expand(0.1);
 
-        // 2. Calculate optimal zoom level
-        $zoom = $this->tileCalculator->calculateOptimalZoom($bbox, $width, $height);
+        // 2. Stufenloser Zoom: Kacheln eine ganze Stufe naeher holen, auf
+        //    einer entsprechend groesseren Leinwand legen und dann auf die
+        //    Zielgroesse verkleinern. Linien, Marker und Namensnennung kommen
+        //    erst danach und bleiben so scharf und in ihrer Groesse.
+        $fractionalZoom = $this->tileCalculator->calculateFractionalZoom($bbox, $width, $height);
+        $tileZoom = (int) ceil($fractionalZoom - 1e-9);
+        $scale = 2 ** ($tileZoom - $fractionalZoom);
 
-        // 3. Get required tiles for entire canvas
-        $tilesInfo = $this->tileCalculator->getTilesForCanvas($bbox, $zoom, $width, $height);
+        $renderWidth = (int) ceil($width * $scale);
+        $renderHeight = (int) ceil($height * $scale);
+
+        // 3. Get required tiles for the enlarged canvas
+        $tilesInfo = $this->tileCalculator->getTilesForCanvas($bbox, $tileZoom, $renderWidth, $renderHeight);
 
         // 4. Fetch tiles in parallel
-        $tileImages = $this->tileFetcher->fetchTiles($tilesInfo['tiles'], $zoom);
+        $tileImages = $this->tileFetcher->fetchTiles($tilesInfo['tiles'], $tileZoom);
 
         // 5. Compose tiles onto canvas
         $canvas = $this->imageComposer->composeTiles(
-            $width,
-            $height,
+            $renderWidth,
+            $renderHeight,
             $tileImages,
             $tilesInfo['minTile'],
             $bbox,
-            $zoom,
+            $tileZoom,
         );
 
-        // 6. Draw all elements
-        $this->imageComposer->drawElements($canvas, $elements, $bbox, $zoom);
+        if ($renderWidth !== $width || $renderHeight !== $height) {
+            $scaled = imagecreatetruecolor($width, $height);
+            imagecopyresampled($scaled, $canvas, 0, 0, 0, 0, $width, $height, $renderWidth, $renderHeight);
+            $canvas = $scaled;
+        }
+
+        // 6. Draw all elements at the fractional zoom of the final canvas
+        $this->imageComposer->drawElements($canvas, $elements, $bbox, $fractionalZoom);
 
         // 7. Add attribution
         $this->imageComposer->addAttribution($canvas);

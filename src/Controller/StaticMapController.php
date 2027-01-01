@@ -21,11 +21,16 @@ class StaticMapController extends AbstractController
     private const int MIN_SIZE = 100;
     private const int MAX_ELEMENTS = 100;
     private const string MAPS_DIR = 'maps';
+    private const int RENDERER_VERSION = 4;
+    private const array FORMATS = ['png' => 'image/png', 'webp' => 'image/webp'];
+    private const int WEBP_QUALITY = 80;
+    private const string FILENAME_PATTERN = '/^[a-f0-9]{32}\.(png|webp)$/';
 
     public function __construct(
         private readonly StaticMapGenerator $generator,
         private readonly ElementFactory $elementFactory,
         private readonly string $publicDir,
+        private readonly string $apiTokens = '',
     ) {
     }
 
@@ -33,7 +38,7 @@ class StaticMapController extends AbstractController
     #[Route('/', name: 'api_static_map_subdomain', methods: ['POST'], host: 'static.maps.jetzt')]
     #[OA\Post(
         summary: 'Generate a static map image with elements',
-        description: 'Creates a PNG image showing polylines and markers on OpenStreetMap tiles',
+        description: 'Creates a PNG or WebP image showing polylines and markers on OpenStreetMap tiles. Requires "Authorization: Bearer <token>".',
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
@@ -50,6 +55,13 @@ class StaticMapController extends AbstractController
                         type: 'integer',
                         description: 'Image height in pixels (100-2000)',
                         example: 600
+                    ),
+                    new OA\Property(
+                        property: 'format',
+                        type: 'string',
+                        enum: ['png', 'webp'],
+                        description: 'Image format (webp is much smaller for map tiles)',
+                        default: 'png'
                     ),
                     new OA\Property(
                         property: 'elements',
@@ -162,6 +174,7 @@ class StaticMapController extends AbstractController
                     ]
                 )
             ),
+            new OA\Response(response: 401, description: 'Missing or invalid API token'),
             new OA\Response(
                 response: 400,
                 description: 'Validation error',
@@ -176,6 +189,10 @@ class StaticMapController extends AbstractController
     #[OA\Tag(name: 'Static Map')]
     public function generateMap(Request $request): Response
     {
+        if (!$this->isAuthorized($request)) {
+            return $this->json(['error' => 'Missing or invalid API token'], Response::HTTP_UNAUTHORIZED);
+        }
+
         $data = json_decode($request->getContent(), true);
 
         if (!is_array($data)) {
@@ -198,6 +215,11 @@ class StaticMapController extends AbstractController
         $width = $data['width'];
         $height = $data['height'];
         $elementsData = $data['elements'];
+        $format = $data['format'] ?? 'png';
+
+        if (!is_string($format) || !isset(self::FORMATS[$format])) {
+            return $this->jsonError(sprintf('format must be one of: %s', implode(', ', array_keys(self::FORMATS))));
+        }
 
         // Validate dimensions
         if ($width < self::MIN_SIZE || $width > self::MAX_WIDTH) {
@@ -222,12 +244,17 @@ class StaticMapController extends AbstractController
             $elements = $this->elementFactory->createFromArray($elementsData);
 
             // Generate MD5 hash from request parameters
+            // Das Format geht nur in den Dateinamen ein, nicht in den Hash:
+            // So bleiben die Namen bestehender PNG-Bilder unveraendert.
+            // 'renderer' erhoehen, wenn sich das Aussehen aendert: Dann
+            // entstehen neue Dateien statt der alten aus dem Cache.
             $hash = md5(json_encode([
+                'renderer' => self::RENDERER_VERSION,
                 'width' => $width,
                 'height' => $height,
                 'elements' => $elementsData,
             ]));
-            $filename = $hash . '.png';
+            $filename = $hash . '.' . $format;
 
             // Ensure maps directory exists
             $mapsDir = $this->publicDir . '/' . self::MAPS_DIR;
@@ -240,8 +267,16 @@ class StaticMapController extends AbstractController
             // Only generate if file doesn't exist (caching)
             if (!file_exists($filePath)) {
                 $image = $this->generator->generateWithElements($elements, $width, $height);
-                imagepng($image, $filePath);
-                imagedestroy($image);
+
+                // Erst in eine Zwischendatei schreiben und dann umbenennen: Sonst
+                // kann ein paralleler Abruf ein halb geschriebenes Bild ausliefern.
+                $tmpPath = $filePath . '.' . bin2hex(random_bytes(4)) . '.tmp';
+                if ('webp' === $format) {
+                    imagewebp($image, $tmpPath, self::WEBP_QUALITY);
+                } else {
+                    imagepng($image, $tmpPath);
+                }
+                rename($tmpPath, $filePath);
             }
 
             $url = $this->generateUrl(
@@ -260,8 +295,8 @@ class StaticMapController extends AbstractController
     #[Route('/{filename}', name: 'static_map_image_subdomain', methods: ['GET'], host: 'static.maps.jetzt')]
     public function getImage(string $filename): Response
     {
-        // Validate filename format (MD5 hash + .png)
-        if (!preg_match('/^[a-f0-9]{32}\.png$/', $filename)) {
+        // Validate filename format (MD5 hash + .png/.webp)
+        if (!preg_match(self::FILENAME_PATTERN, $filename, $match)) {
             throw $this->createNotFoundException();
         }
 
@@ -272,7 +307,7 @@ class StaticMapController extends AbstractController
         }
 
         return new BinaryFileResponse($filePath, Response::HTTP_OK, [
-            'Content-Type' => 'image/png',
+            'Content-Type' => self::FORMATS[$match[1]],
             'Cache-Control' => 'public, max-age=31536000',
         ]);
     }
@@ -286,13 +321,18 @@ class StaticMapController extends AbstractController
         ],
         responses: [
             new OA\Response(response: 204, description: 'Image deleted'),
+            new OA\Response(response: 401, description: 'Missing or invalid API token'),
             new OA\Response(response: 404, description: 'Image not found'),
         ]
     )]
     #[OA\Tag(name: 'Static Map')]
-    public function deleteImage(string $filename): Response
+    public function deleteImage(Request $request, string $filename): Response
     {
-        if (!preg_match('/^[a-f0-9]{32}\.png$/', $filename)) {
+        if (!$this->isAuthorized($request)) {
+            return $this->json(['error' => 'Missing or invalid API token'], Response::HTTP_UNAUTHORIZED);
+        }
+
+        if (!preg_match(self::FILENAME_PATTERN, $filename)) {
             throw $this->createNotFoundException();
         }
 
@@ -305,6 +345,35 @@ class StaticMapController extends AbstractController
         unlink($filePath);
 
         return new Response(null, Response::HTTP_NO_CONTENT);
+    }
+
+    /**
+     * Erwartet "Authorization: Bearer <token>" mit einem der Tokens aus
+     * STATIC_MAP_API_TOKENS. Ohne konfigurierten Token ist nichts erlaubt.
+     */
+    private function isAuthorized(Request $request): bool
+    {
+        $header = (string) $request->headers->get('Authorization', '');
+
+        if (!str_starts_with($header, 'Bearer ')) {
+            return false;
+        }
+
+        $given = trim(substr($header, 7));
+
+        if ('' === $given) {
+            return false;
+        }
+
+        foreach (explode(',', $this->apiTokens) as $token) {
+            $token = trim($token);
+
+            if ('' !== $token && hash_equals($token, $given)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function jsonError(string $message): Response

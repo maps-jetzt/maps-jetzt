@@ -1,0 +1,96 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% import 'tiles_admin/_macros.html.twig' as format %}
+
+{% block title %}Städte – {{ parent() }}{% endblock %}
+
+{% set labels = {all: 'Alle', mirrored: 'Gewählt', new: 'Neu', dropped: 'Abgewählt', missing: 'Verschwunden'} %}
+{% set job_labels = {waiting: ['wartet', 'info'], running: ['läuft', 'primary'], failed: ['gescheitert', 'danger']} %}
+
+{% block content %}
+    <h1 class="h3">Städte</h1>
+
+    <form method="post" action="{{ path('tiles_admin_cities_sync') }}" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_cities') }}">
+        <button type="submit" class="btn btn-outline-primary">Von criticalmass.in abrufen</button>
+        <span class="small text-body-secondary">{{ last_sync ? 'Zuletzt am ' ~ last_sync|date('d.m.Y H:i') : 'Noch nie abgerufen.' }}</span>
+    </form>
+
+    {% if last_sync %}
+        <form method="get" action="{{ path('tiles_admin_cities') }}" role="search" class="d-flex gap-2 mb-3">
+            <input type="hidden" name="filter" value="{{ state.filter }}">
+            <input type="search" name="q" value="{{ state.q }}" maxlength="100" class="form-control" placeholder="Name oder Zeitzone" aria-label="Städte suchen">
+            <button type="submit" class="btn btn-primary">Suchen</button>
+        </form>
+
+        <ul class="nav nav-pills mb-3">
+            {% for name, count in filters %}
+                <li class="nav-item"><a class="nav-link {{ name == state.filter ? 'active' }}" {% if name == state.filter %}aria-current="true"{% endif %} href="{{ path('tiles_admin_cities', {q: state.q, filter: name}) }}">{{ labels[name] }} <span class="small">{{ count }}</span></a></li>
+            {% endfor %}
+        </ul>
+
+        {% if cities is empty %}
+            <p>Keine Stadt gefunden.</p>
+        {% else %}
+            <form method="post" action="{{ path('tiles_admin_cities_choose') }}" data-controller="check-all">
+                <input type="hidden" name="_token" value="{{ csrf_token('tiles_admin_cities') }}">
+                {% for key, value in state %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+                <table class="table align-middle areas">
+                    <thead>
+                    <tr>
+                        <th scope="col"><input type="checkbox" class="form-check-input" aria-label="Alle auf dieser Seite" data-check-all-target="all" data-action="check-all#toggle"></th>
+                        <th scope="col">Stadt</th>
+                        <th scope="col" class="text-end d-none d-md-table-cell">Einwohner</th>
+                        <th scope="col" class="text-end d-none d-md-table-cell">Umkreis</th>
+                        <th scope="col">Spiegel</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for city in cities %}
+                        {% set job = city.mirrored is null and not archives[city.id] ? null : jobs[city.area]|default(null) %}
+                        <tr>
+                            <td><input type="checkbox" class="form-check-input" name="ids[]" value="{{ city.id }}" id="city-{{ city.id }}" aria-label="{{ city.name }}" data-check-all-target="one" data-action="check-all#update"></td>
+                            <th scope="row" class="name">
+                                <a href="{{ path('tiles_admin_city', {id: city.id}) }}">{{ city.name }}</a>
+                                {% if city.new %}<span class="badge text-bg-info">neu</span>{% endif %}
+                                {% if city.missing %}<span class="badge text-bg-warning">verschwunden</span>{% endif %}
+                                <div class="small fw-normal text-body-secondary">
+                                    {{ city.timezone }}{% if city.latitude is null %}{{ city.timezone ? ', ' }}ohne Koordinaten{% endif %}
+                                    <span class="d-md-none">
+                                        <br>{% if city.population %}{{ format.number(city.population) }} Einwohner, {% endif %}<span class="text-nowrap">{{ city.effectiveRadius }} km</span>
+                                    </span>
+                                </div>
+                            </th>
+                            <td class="text-end d-none d-md-table-cell">{{ city.population ? format.number(city.population) : '–' }}</td>
+                            <td class="text-end text-nowrap d-none d-md-table-cell">{{ city.effectiveRadius }} km{% if city.radius is not null %}<div class="small text-body-secondary">eigener</div>{% endif %}</td>
+                            <td>
+                                {% if city.mirrored %}<span class="badge text-bg-success">gewählt</span>{% elseif city.mirrored is same as(false) %}<span class="badge text-bg-secondary">abgewählt</span>{% endif %}
+                                {% if job and job_labels[job.status] is defined %}<span class="badge text-bg-{{ job_labels[job.status][1] }}">{{ job_labels[job.status][0] }}</span>{% endif %}
+                                {% if archives[city.id] %}<div class="small text-body-secondary">Archiv da</div>{% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+                <div class="actions d-flex flex-wrap align-items-center gap-2 py-2">
+                    <button type="submit" name="action" value="choose" class="btn btn-primary">Spiegeln</button>
+                    <button type="submit" name="action" value="drop" class="btn btn-outline-secondary">Abwählen</button>
+                    <span class="small text-body-secondary" role="status" data-check-all-target="count"></span>
+                </div>
+            </form>
+
+            {% if pages > 1 %}
+                <nav aria-label="Seiten" class="d-flex align-items-center gap-3 my-3">
+                    {% if state.page > 1 %}<a rel="prev" href="{{ path('tiles_admin_cities', {page: state.page - 1} + state) }}">Zurück</a>{% endif %}
+                    <span>Seite {{ state.page }} von {{ pages }}, {{ found }} Städte</span>
+                    {% if state.page < pages %}<a rel="next" href="{{ path('tiles_admin_cities', {page: state.page + 1} + state) }}">Weiter</a>{% endif %}
+                </nav>
+            {% endif %}
+        {% endif %}
+
+        <p class="small text-body-secondary">
+            „Spiegeln“ stellt die Archive der angekreuzten Städte in die Warteschlange. „Abwählen“ löscht nichts: Das Archiv wird weiter ausgeliefert,
+            aber nicht mehr mit allen anderen aktualisiert. Löschen lässt es sich auf der Seite der Stadt.
+        </p>
+    {% endif %}
+{% endblock %}

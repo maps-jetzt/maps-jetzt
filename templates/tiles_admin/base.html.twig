@@ -1,0 +1,38 @@
+{% extends 'base.html.twig' %}
+
+{% block html_attributes %} lang="de"{% endblock %}
+
+{% block title %}Kachel-Admin – maps.jetzt{% endblock %}
+
+{% block stylesheets %}{{ encore_entry_link_tags('admin') }}{% endblock %}
+{% block javascripts %}{{ encore_entry_script_tags('admin') }}{% endblock %}
+
+{% block brand %}<a class="navbar-brand" href="{{ path('tiles_admin_overview') }}">Kachel-Admin</a>{% endblock %}
+
+{% block navbar %}
+    {% if is_granted('ROLE_TILES_ADMIN') %}
+        <ul class="navbar-nav flex-row flex-wrap column-gap-3 me-auto align-items-center">
+            <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_overview') }}">Gebiete</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_cities') }}">Städte</a></li>
+            <li class="nav-item"><a class="nav-link" href="{{ path('tiles_admin_passkeys') }}">Passkeys</a></li>
+            <li class="nav-item">
+                <form method="post" action="{{ path('tiles_admin_logout') }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token('logout') }}">
+                    <button type="submit" class="nav-link">Abmelden</button>
+                </form>
+            </li>
+        </ul>
+    {% endif %}
+{% endblock %}
+
+{% block body %}
+    <main class="container-lg py-3">
+        {# Ohne die Abfrage legte schon der Aufruf der Anmeldeseite eine Sitzung an. #}
+        {% if app.request.hasPreviousSession %}
+            {% for type, messages in app.flashes %}
+                {% for message in messages %}<div class="alert alert-{{ type }}" role="status">{{ message }}</div>{% endfor %}
+            {% endfor %}
+        {% endif %}
+        {% block content %}{% endblock %}
+    </main>
+{% endblock %}

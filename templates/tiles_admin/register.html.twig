@@ -1,0 +1,11 @@
+{% extends 'tiles_admin/base.html.twig' %}
+
+{% block title %}Passkey registrieren – {{ parent() }}{% endblock %}
+
+{% block content %}
+    <div class="narrow">
+        <h1 class="h3">Passkey registrieren</h1>
+        <p>Der Link gilt kurz und nur für einen Passkey.</p>
+        {{ include('tiles_admin/_register_form.html.twig') }}
+    </div>
+{% endblock %}
