@@ -19,7 +19,7 @@ A geospatial web application for visualizing heatmaps of GPS tracks and generati
 | ORM | Doctrine with `jsor/doctrine-postgis` |
 | Frontend | OpenLayers 10, Bootstrap 5.3, Stimulus, Webpack Encore |
 | API Docs | NelmioApiDocBundle (Swagger/OpenAPI) |
-| Heatmap basemap | OpenFreeMap Liberty style (bundled in `assets/styles/liberty.json`, tiles from the [mirror](#tile-mirror-tilesmapsjetzt) `tiles.maps.jetzt`, sprites, glyphs and relief through the proxy `maps.jetzt/tiles/ofm/`; label fonts (Noto Sans) are part of the asset build) |
+| Heatmap basemap | OpenFreeMap Liberty style, shown in grayscale by a CSS filter (bundled in `assets/styles/liberty.json`, tiles from the [mirror](#tile-mirror-tilesmapsjetzt) `tiles.maps.jetzt`, sprites, glyphs and relief through the proxy `maps.jetzt/tiles/ofm/`; label fonts (Noto Sans) are part of the asset build) |
 | Static map tiles | OpenStreetMap raster tiles, URL configurable via `STATIC_MAP_TILE_URL` |
 
 ## Requirements
