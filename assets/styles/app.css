@@ -1,6 +1,10 @@
 html, body {
     height: 100%;
     margin: 0;
+}
+
+/* Nur die Kartenseite füllt das Fenster ohne Rollen. */
+body:has(#map) {
     overflow: hidden;
 }
 
