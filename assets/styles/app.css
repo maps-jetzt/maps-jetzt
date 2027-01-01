@@ -12,6 +12,11 @@ html, body {
     right: 0;
 }
 
+/* Grundkarte in Graustufen, damit die Touren hervortreten; sie liegen in der eigenen Ebene .heatmap-layer. */
+#map .ol-layer {
+    filter: grayscale(1);
+}
+
 .heatmap-popup {
     filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.4));
 }
