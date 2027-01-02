@@ -1,0 +1,21 @@
+{% extends 'base.html.twig' %}
+
+{% block html_attributes %} lang="de"{% endblock %}
+
+{% block title %}maps.jetzt – Heatmaps und Kartenbilder{% endblock %}
+
+{% block navbar %}<span class="ms-auto"></span>{% endblock %}
+
+{% block body %}
+<main class="container py-5">
+    <h1>Heatmaps und Kartenbilder</h1>
+    <p class="lead">maps.jetzt legt viele Touren auf einer Karte übereinander und zeigt, welche Wege am häufigsten gefahren werden.</p>
+    <p class="mb-5"><a class="btn btn-dark btn-lg" href="{{ path('app_heatmap', {identifier: 'criticalmass-hamburg'}) }}">Heatmap der Critical Mass Hamburg</a></p>
+
+    <h2 class="h4">Für Entwickler*innen</h2>
+    <p>Über die API lassen sich eigene Heatmaps anlegen und Kartenbilder mit Linien und Markierungen erzeugen. Zum Schreiben ist ein Token nötig.</p>
+    <p class="mb-5"><a href="/api/doc">API-Dokumentation</a></p>
+
+    <p class="text-body-secondary small">Kartendaten: © <a class="link-secondary" href="https://www.openstreetmap.org/copyright">OpenStreetMap-Mitwirkende</a>, Kacheln: <a class="link-secondary" href="https://openfreemap.org">OpenFreeMap</a>, © <a class="link-secondary" href="https://www.openmaptiles.org/">OpenMapTiles</a></p>
+</main>
+{% endblock %}

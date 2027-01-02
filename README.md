@@ -96,6 +96,7 @@ The application is now available at `https://127.0.0.1:8000`.
 
 | Route | Description |
 |---|---|
+| `/` | Home page; on the subdomains a redirect to `maps.jetzt` |
 | `/heatmap/{identifier}` | Heatmap visualization for a specific identifier |
 | `https://heat.maps.jetzt/{identifier}` | The same page under its short address |
 | `/api/doc` | Swagger UI with API documentation |
@@ -557,6 +558,7 @@ src/
   Controller/
     HeatmapApiController.php      # Heatmap API + tiles
     HeatmapController.php         # Heatmap frontend page
+    HomeController.php            # Home page
     StaticMapController.php       # Static map generation API
   EventSubscriber/
     ApiWriteAuthenticationSubscriber.php  # Bearer token check for writing API requests
